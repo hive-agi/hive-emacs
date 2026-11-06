@@ -126,6 +126,35 @@
 
 (defn- q [v] (el/elisp-quote v))
 
+(def ^:const max-inline-task-chars
+  "Longest task sent to the terminal as typed text; a longer one goes by file."
+  1000)
+
+(defn deliverable-task
+  "The text to send ling `id` for `task`: `task` itself when it fits
+   `max-inline-task-chars`, else a one-line instruction to read the whole task
+   from the file WRITE! ((f id text) -> absolute path) wrote it to. Throws when
+   a long task cannot be written, so the dispatch fails instead of sending part
+   of it."
+  [id task write!]
+  (let [task (str task)]
+    (if (<= (count task) max-inline-task-chars)
+      task
+      (let [path (write! id task)]
+        (when (str/blank? (str path))
+          (throw (ex-info "Claude terminal dispatch failed: the long task could not be written to a file"
+                          {:ling-id id :chars (count task)})))
+        (str "Your full task is in the file " path
+             " (" (count task) " characters). Read the whole file first, then follow it exactly.")))))
+
+(defn- write-task-file!
+  "Write `task` for ling `id` to a new temp file; its absolute path."
+  [id task]
+  (let [safe (apply str (map #(if (Character/isLetterOrDigit (char %)) % \_) (str id)))
+        f    (java.io.File/createTempFile (str "hive-ling-task-" safe "-") ".md")]
+    (spit f task)
+    (.getAbsolutePath f)))
+
 (defn spawn-elisp
   "The elisp that spawns ling `id` (pure)."
   [id name presets cwd ctx-file]
@@ -160,7 +189,7 @@
        (let [{:keys [id]} ctx
              {:keys [success result error]} (call eval-fn
                                                   (format "(json-encode (hive-claude-bridge-api-dispatch %s %s))"
-                                                          (q (str id)) (q (str (:task task-opts))))
+                                                          (q (str id)) (q (deliverable-task id (:task task-opts) write-task-file!)))
                                                   5000)]
          (cond
            (not success)

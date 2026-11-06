@@ -39,6 +39,32 @@
     (is (= {:x 1 :slave/id "l" :elisp-alive? true :terminal-status "idle"}
            (term/terminal-status t {:id "l"} {:x 1})))))
 
+(deftest a-short-task-is-sent-as-typed-text
+  (let [task (apply str (repeat ct/max-inline-task-chars "a"))]
+    (is (= task (ct/deliverable-task "l" task (fn [_ _] (throw (ex-info "must not write" {}))))))))
+
+(deftest a-long-task-goes-whole-through-a-file
+  (let [task    (str (apply str (repeat 3500 "b")) " END")
+        written (atom nil)
+        sent    (ct/deliverable-task "l" task (fn [id t] (reset! written [id t]) "/tmp/brief.md"))]
+    (is (= ["l" task] @written) "the file gets every character")
+    (is (str/includes? sent "/tmp/brief.md"))
+    (is (< (count sent) ct/max-inline-task-chars))
+    (testing "a long task that cannot be written fails the dispatch"
+      (is (thrown? clojure.lang.ExceptionInfo (ct/deliverable-task "l" task (fn [_ _] nil)))))))
+
+(deftest dispatch-of-a-long-task-sends-the-pointer-not-the-text
+  (let [seen (atom [])
+        t    (ct/make-claude-terminal
+              (emacs seen (assoc live "bridge-api-dispatch" {:success true :result "{\"sent\":true}"})))
+        task (str "/w/funeraria-wt/po " (apply str (repeat 3500 "c")))]
+    (is (true? (term/terminal-dispatch! t {:id "pa30"} {:task task})))
+    (let [code (some #(when (str/includes? % "bridge-api-dispatch") %) @seen)
+          path (second (re-find #"in the file (\S+) " code))]
+      (is (not (str/includes? code task)))
+      (is (= task (slurp path)) "the file holds the whole task")
+      (.delete (java.io.File. ^String path)))))
+
 (deftest kill-reports-each-outcome
   (doseq [[why answer expected] [["killed"  {:success true :result "{\"killed\":true}"}  {:killed? true :id "l"}]
                                  ["blocked" {:success true :result "{\"killed\":false}"} {:killed? false :id "l" :reason :kill-blocked}]
