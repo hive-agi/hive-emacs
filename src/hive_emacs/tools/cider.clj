@@ -25,7 +25,8 @@
             [hive-emacs.tools.list-param :as list-param]
             [hive-emacs.cider.spawn-dir :as spawn-dir]
             [hive-emacs.cider.alias-compose :as alias-compose]
-            [hive-emacs.cider.eval-port :as eval-port]))
+            [hive-emacs.cider.eval-port :as eval-port]
+            [hive-emacs.cider.heap-cap :as heap-cap]))
 ;; Copyright (C) 2026 Pedro Gomes Branquinho (BuddhiLW) <pedrogbranquinho@gmail.com>
 ;;
 ;; SPDX-License-Identifier: MIT
@@ -734,6 +735,8 @@
       (let [project_dir (:ok dir)
             owner (:_caller_id params)
             port  (cond-> port (string? port) parse-long)
+            launch-aliases (alias-compose/for-project
+                             project_dir (spawn-list-param aliases #"[,:\s]+") repl_type)
             elisp (el/require-and-call-plist-json
                     'hive-mcp-cider 'hive-mcp-cider-spawn-session-from-plist
                     {:name       name
@@ -741,11 +744,10 @@
                      :port       port
                      :project-dir project_dir
                      :agent-id   agent_id
-                     :extra-args (spawn-list-param extra_args)
-                     :aliases    (alias-compose/for-project
-                                   project_dir
-                                   (spawn-list-param aliases #"[,:\s]+")
-                                   repl_type)
+                     :extra-args (heap-cap/for-project project_dir repl_type
+                                                       (spawn-list-param extra_args)
+                                                       launch-aliases)
+                     :aliases    launch-aliases
                      :extra-deps (extra-deps-param extra_deps)
                      :middleware (spawn-list-param middleware)})
             ack {:name name :port port :repl-type (or repl_type "clj")
