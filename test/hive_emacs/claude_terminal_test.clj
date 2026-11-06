@@ -77,6 +77,25 @@
   (let [t (ct/make-claude-terminal (emacs (atom []) (assoc live "bridge-api-spawn" {:success false :error "no"})))]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"spawn failed" (term/terminal-spawn! t {:id "l"} {})))))
 
+(deftest a-spawn-succeeds-only-once-the-ling-buffer-is-live
+  (binding [ct/*start-poll* {:attempts 3 :sleep-ms 0}]
+    (testing "the buffer appears on the second status read"
+      (let [reads (atom 0)
+            ev    (fn [code _]
+                    (cond
+                      (clojure.string/includes? code "emacs-pid") {:success true :result "\"42|1.0\""}
+                      (clojure.string/includes? code "bridge-api-status")
+                      {:success true :result (if (< (swap! reads inc) 2)
+                                               "{\"buffer-alive\":false}"
+                                               "{\"buffer-alive\":true}")}
+                      :else {:success true :result "t"}))]
+        (is (= "l" (term/terminal-spawn! (ct/make-claude-terminal ev) {:id "l"} {})))))
+    (testing "Emacs accepts the spawn but no buffer ever appears"
+      (let [t (ct/make-claude-terminal
+               (emacs (atom []) (assoc live "bridge-api-status" {:success true :result "{\"buffer-alive\":false}"})))]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no live Claude buffer appeared"
+                              (term/terminal-spawn! t {:id "l"} {})))))))
+
 (deftest dispatch-reads-the-bridge-verdict-not-just-the-eval
   (testing "the bridge sent the prompt"
     (let [t (ct/make-claude-terminal

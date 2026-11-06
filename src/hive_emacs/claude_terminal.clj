@@ -164,6 +164,27 @@
           (if cwd (q (str cwd)) "nil")
           (if ctx-file (q ctx-file) "nil")))
 
+(defn status-elisp
+  "The elisp that reports ling `id`'s bridge status (pure)."
+  [id]
+  (format "(json-encode (hive-claude-bridge-api-status %s))" (q (str id))))
+
+(def ^:dynamic *start-poll*
+  "How a spawn waits for the ling's buffer: `:attempts` status reads,
+   `:sleep-ms` apart."
+  {:attempts 20 :sleep-ms 500})
+
+(defn await-started
+  "True once STATUS-FN (() -> bridge status map) reports `:buffer-alive`
+   true, polling per `*start-poll*`; false when it never does."
+  [status-fn]
+  (let [{:keys [attempts sleep-ms]} *start-poll*]
+    (loop [n 1]
+      (cond
+        (let [s (status-fn)] (and (map? s) (true? (:buffer-alive s)))) true
+        (>= n attempts) false
+        :else (do (when (pos? sleep-ms) (Thread/sleep (long sleep-ms))) (recur (inc n)))))))
+
 (defn make-claude-terminal
   "An ITerminalAddon for Claude Code sessions in Emacs, over EVAL-FN
    ((f code timeout-ms) -> {:success bool :result str ...}). SPAWN-CONTEXT is
@@ -179,10 +200,18 @@
        (let [{:keys [id cwd presets]} ctx
              ctx-file (when (:task opts) (spawn-context-file spawn-context cwd))
              {:keys [success error]} (call eval-fn (spawn-elisp id (:name opts) presets cwd ctx-file) 10000)]
-         (if success
+         (cond
+           (not success)
+           (throw (ex-info "Claude terminal spawn failed" {:id id :error error}))
+
+           (not (await-started (fn [] (:result (call eval-fn (status-elisp id) 3000)))))
+           (throw (ex-info (str "Claude terminal spawn failed: Emacs accepted the spawn of " id
+                                " but no live Claude buffer appeared")
+                           {:id id :slave-status :error}))
+
+           :else
            (do (log/info "Claude terminal spawned ling" {:id id :cwd cwd})
-               id)
-           (throw (ex-info "Claude terminal spawn failed" {:id id :error error})))))
+               id))))
 
      (terminal-dispatch! [_ ctx task-opts]
        (ensure-loaded! eval-fn)
