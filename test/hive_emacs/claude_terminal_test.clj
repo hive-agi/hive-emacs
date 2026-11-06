@@ -51,6 +51,26 @@
   (let [t (ct/make-claude-terminal (emacs (atom []) (assoc live "bridge-api-spawn" {:success false :error "no"})))]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"spawn failed" (term/terminal-spawn! t {:id "l"} {})))))
 
+(deftest dispatch-reads-the-bridge-verdict-not-just-the-eval
+  (testing "the bridge sent the prompt"
+    (let [t (ct/make-claude-terminal
+             (emacs (atom []) (assoc live "bridge-api-dispatch"
+                                     {:success true :result "{\"sent\":true,\"slave-id\":\"l\"}"})))]
+      (is (true? (term/terminal-dispatch! t {:id "l"} {:task "do it"})))))
+  (testing "no live buffer: the bridge answers null, and that is a failed dispatch"
+    (let [t (ct/make-claude-terminal
+             (emacs (atom []) (assoc live "bridge-api-dispatch" {:success true :result "null"})))
+          e (try (term/terminal-dispatch! t {:id "l"} {:task "do it"}) nil
+                 (catch clojure.lang.ExceptionInfo e e))]
+      (is (some? e))
+      (is (re-find #"no live Claude buffer" (str (ex-message e))))
+      (is (= :error (:slave-status (ex-data e))))))
+  (testing "an eval failure still throws"
+    (let [t (ct/make-claude-terminal
+             (emacs (atom []) (assoc live "bridge-api-dispatch" {:success false :error "down"})))]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"dispatch failed"
+                            (term/terminal-dispatch! t {:id "l"} {:task "x"}))))))
+
 (deftest features-load-once-per-emacs-session
   (let [seen (atom [])
         fp   (atom "\"42|1.0\"")

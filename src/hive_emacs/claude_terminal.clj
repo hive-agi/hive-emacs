@@ -158,14 +158,22 @@
      (terminal-dispatch! [_ ctx task-opts]
        (ensure-loaded! eval-fn)
        (let [{:keys [id]} ctx
-             {:keys [success error]} (call eval-fn
-                                           (format "(json-encode (hive-claude-bridge-api-dispatch %s %s))"
-                                                   (q (str id)) (q (str (:task task-opts))))
-                                           5000)]
-         (if success
+             {:keys [success result error]} (call eval-fn
+                                                  (format "(json-encode (hive-claude-bridge-api-dispatch %s %s))"
+                                                          (q (str id)) (q (str (:task task-opts))))
+                                                  5000)]
+         (cond
+           (not success)
+           (throw (ex-info "Claude terminal dispatch failed" {:ling-id id :error error}))
+
+           (not (and (map? result) (true? (:sent result))))
+           (throw (ex-info (str "Claude terminal dispatch failed: ling " id
+                                " has no live Claude buffer in Emacs, so the task was not sent")
+                           {:ling-id id :answer result :slave-status :error}))
+
+           :else
            (do (log/info "Claude terminal dispatched task" {:id id})
-               true)
-           (throw (ex-info "Claude terminal dispatch failed" {:ling-id id :error error})))))
+               true))))
 
      (terminal-status [_ ctx ds-status]
        (ensure-loaded! eval-fn)
