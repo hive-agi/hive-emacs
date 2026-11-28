@@ -466,12 +466,30 @@
                                         nil)))))))))
 
 (defn resolve-named-session
-  "Result: ok SESSION-NAME when SESSIONS (the registry listing) holds a session
-   of that name, else :cider/unknown-session whose message names every known
-   session. Never substitutes another session."
+  "Result: ok SESSION-NAME only when SESSIONS (the registry listing) holds a
+   session of that name AND it is connected. Never substitutes another session.
+
+   A name the registry holds but that cannot receive an eval — `starting`,
+   `connecting`, `error` or `stale` — is :cider/session-starting, naming its
+   status and any recorded reason. Friction 20261119013041-350cf1d5: a ling
+   evaluated straight after a spawn, while the session was still starting.
+   0750b2c stopped the name being dropped (which sent the eval to the live
+   host JVM); without this, the name reaches a session that cannot take it.
+   Only `connected` may be evaluated in.
+
+   A name the registry does not hold at all is :cider/unknown-session, whose
+   message names every known session."
   [sessions session-name]
-  (if (some #(= session-name (:name %)) sessions)
-    (result/ok session-name)
+  (if-let [entry (some #(when (= session-name (:name %)) %) sessions)]
+    (if (= "connected" (:status entry))
+      (result/ok session-name)
+      (result/err :cider/session-starting
+                  {:message (str "CIDER session '" session-name "' is "
+                                 (:status entry) ", not connected"
+                                 (when-let [reason (:reason entry)]
+                                   (str " — " reason))
+                                 "; refusing to evaluate in it. Wait for it to connect "
+                                 "(`code cider sessions` reports when) and retry.")}))
     (let [known (sort (keep :name sessions))]
       (result/err :cider/unknown-session
                   {:message (str "Unknown CIDER session '" session-name "'; refusing to use "
