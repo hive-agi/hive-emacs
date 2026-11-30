@@ -25,8 +25,11 @@
             *ns* (find-ns 'hive-emacs.capacity-proof-test)]
     (when-not (env/lookup (a/env)
                           (kernel-name/from-string "verifiedCapacityLeft"))
+      ;; `Nat.sub` is the truncated subtraction, which is what the saturating
+      ;; production primitive computes. From ansatz 0.2.715 a bare `-` on Nat
+      ;; is refused, because Clojure's `-` would go negative.
       (eval '(ansatz.core/defn verifiedCapacityLeft [capacity used]
-               (- capacity used)))))
+               (Nat.sub capacity used)))))
   nil)
 
 (use-fixtures :once (fn [test-fn]
@@ -54,7 +57,6 @@
     (a/theorem capacityLeftBounded
       [capacity :- Nat, used :- Nat]
       (<= Nat ((verifiedCapacityLeft capacity) used) capacity)
-      (simp [verifiedCapacityLeft])
-      (omega))
+      (simp [verifiedCapacityLeft]))
     (is (some? (env/lookup (a/env)
                            (kernel-name/from-string "capacityLeftBounded"))))))
