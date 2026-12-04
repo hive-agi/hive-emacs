@@ -15,6 +15,8 @@
 
 (require 'cl-lib)
 
+(require 'json)
+
 (defcustom hive-mcp-cider-sessions-port-base 7920
   "Base port for spawning new CIDER sessions.\nSessions will use ports starting from this value."
   :group 'hive-mcp-cider
@@ -261,17 +263,104 @@
     (push (plist-get props :port) ports))) hive-mcp-cider-sessions--registry)
     ports))
 
+(defcustom hive-mcp-cider-sessions-spawn-state-root nil
+  "Root holding <server>/cider-spawns.json of every daemon on this host.\nnil uses `hive-mcp-cider-spawnwatch-root-directory' when that is loaded."
+  :group 'hive-mcp-cider
+  :type '(choice (const :tag "Derived" nil) directory))
+
+(defun hive-mcp-cider-sessions--state-root ()
+  "Root under which daemons publish cider-spawns.json, or nil."
+  (or hive-mcp-cider-sessions-spawn-state-root (when (fboundp 'hive-mcp-cider-spawnwatch-root-directory)
+    (hive-mcp-cider-spawnwatch-root-directory))))
+
+(defun hive-mcp-cider-sessions-published-sessions ()
+  "Session rows of the cider-spawns.json of every daemon under the state root,\neach with :server set to its daemon."
+  (let* ((root (hive-mcp-cider-sessions--state-root))
+        (rows '()))
+    (when (and root (file-directory-p root))
+    (dolist (daemon (directory-files root t "^[^.]"))
+    (let* ((file (expand-file-name "cider-spawns.json" daemon)))
+    (when (file-readable-p file)
+    (condition-case nil
+    (let* ((json-object-type 'plist)
+        (json-array-type 'list)
+        (state (json-read-file file)))
+    (dolist (s (plist-get state :sessions))
+    (push (plist-put (copy-sequence s) :server (file-name-nondirectory daemon)) rows)))
+  (error nil))))))
+    rows))
+
+(defun hive-mcp-cider-sessions-published-project-dirs ()
+  "Project dirs named in the cider-spawns.json of every daemon under the state root."
+  (delq nil (mapcar (lambda (s)
+    (let* ((d (plist-get s :project-dir)))
+    (when (stringp d)
+    d))) (hive-mcp-cider-sessions-published-sessions))))
+
+(defun hive-mcp-cider-sessions-other-daemon-ports ()
+  "Ports of sessions another daemon published as starting, connecting or connected."
+  (let* ((me (or (bound-and-true-p server-name) "server")))
+    (delq nil (mapcar (lambda (s)
+    (let* ((port (plist-get s :port)))
+    (when (and (integerp port) (not (equal me (plist-get s :server))) (member (plist-get s :status) '("starting" "connecting" "connected")))
+    port))) (hive-mcp-cider-sessions-published-sessions)))))
+
+(defun hive-mcp-cider-sessions-canonical-dir (dir)
+  "DIR with symlinks resolved, as a directory name."
+  (file-name-as-directory (file-truename (expand-file-name dir))))
+
+(defun hive-mcp-cider-sessions-known-project-dirs (&optional except-dir)
+  "Project dirs of the sessions in this registry and in every published spawn\nregistry, EXCEPT-DIR removed."
+  (let* ((dirs (hive-mcp-cider-sessions-published-project-dirs))
+        (skip (when except-dir
+    (hive-mcp-cider-sessions-canonical-dir except-dir))))
+    (maphash (lambda (_name props)
+    (let* ((d (plist-get props :project-dir)))
+    (when (stringp d)
+    (push d dirs)))) hive-mcp-cider-sessions--registry)
+    (cl-remove skip (delete-dups (mapcar #'hive-mcp-cider-sessions-canonical-dir dirs)) :test #'equal)))
+
+(defun hive-mcp-cider-sessions-port-listener-pid (port)
+  "PID of the process listening on TCP PORT on this host, or nil."
+  (let* ((out (ignore-errors (with-output-to-string
+    (call-process "lsof" nil standard-output nil "-t" "-sTCP:LISTEN" (format "-iTCP:%d" port))))))
+    (when (and out (string-match "^[0-9]+" out))
+    (string-to-number (match-string 0 out)))))
+
+(defvar hive-mcp-cider-sessions-port-live-fn (lambda (port)
+    (and (hive-mcp-cider-sessions-port-listener-pid port) t))
+  "Predicate (PORT) -> non-nil when a live process listens on PORT.")
+
+(defun hive-mcp-cider-sessions-port-file-ports (dirs)
+  "Ports named by the .nrepl-port of DIRS whose process is alive."
+  (let* ((ports '()))
+    (dolist (d dirs)
+    (let* ((file (expand-file-name ".nrepl-port" d)))
+    (when (file-readable-p file)
+    (let* ((port (string-to-number (with-temp-buffer
+    (insert-file-contents file)
+    (string-trim (buffer-string))))))
+    (when (and (> port 0) (funcall hive-mcp-cider-sessions-port-live-fn port))
+    (push port ports))))))
+    ports))
+
+(defun hive-mcp-cider-sessions-foreign-ports (&optional name)
+  "Ports held by registered sessions other than NAME, starting ones included,\nports another daemon's published sessions hold, and ports named by the live\n.nrepl-port of every known project dir other than NAME's."
+  (let* ((own-dir (when name
+    (hive-mcp-cider-sessions-get-prop name :project-dir))))
+    (append (hive-mcp-cider-sessions-held-ports name) (hive-mcp-cider-sessions-other-daemon-ports) (hive-mcp-cider-sessions-port-file-ports (hive-mcp-cider-sessions-known-project-dirs own-dir)))))
+
 (defun hive-mcp-cider-sessions-find-available-port (port-check-fn &optional name)
-  "Find next available port in the session range.\nPORT-CHECK-FN is a predicate (port) -> bool that returns t if port is in use.\nA port a registered session holds is skipped without probing. With NAME, the\nreturned port is also atomically claimed for session NAME (`claim-port'), so\nno other selection, in this Emacs or another, is handed it until released."
+  "Find next available port in the session range.\nPORT-CHECK-FN is a predicate (port) -> bool that returns t if port is in use.\nA port in `foreign-ports' is skipped without probing. With NAME, the returned\nport is also atomically claimed for session NAME (`claim-port'), so no other\nselection, in this Emacs or another, is handed it until released."
   (let* ((port hive-mcp-cider-sessions-port-base)
-        (used-ports (hive-mcp-cider-sessions-held-ports)))
+        (used-ports (hive-mcp-cider-sessions-foreign-ports name)))
     (while (and (<= port hive-mcp-cider-sessions-port-max) (or (member port used-ports) (funcall port-check-fn port) (and name (not (hive-mcp-cider-sessions-claim-port port name)))))
     (setq port (+ port 1)))
     (if (<= port hive-mcp-cider-sessions-port-max) port (error "No available ports in range %d-%d" hive-mcp-cider-sessions-port-base hive-mcp-cider-sessions-port-max))))
 
 (defun hive-mcp-cider-sessions-reserve-port (name port-check-fn &optional requested)
   "Select and claim a port for session NAME; return it.\nREQUESTED is used when no other registered session holds it, PORT-CHECK-FN\nfinds it free and the claim succeeds; otherwise, and with no REQUESTED, the\nnext free port of the range is claimed (`find-available-port'). The claim is\nreleased by `release-port', `unregister' or `clear-all'."
-  (if (and (integerp requested) (not (member requested (hive-mcp-cider-sessions-held-ports name))) (not (funcall port-check-fn requested)) (hive-mcp-cider-sessions-claim-port requested name)) requested (hive-mcp-cider-sessions-find-available-port port-check-fn name)))
+  (if (and (integerp requested) (not (member requested (hive-mcp-cider-sessions-foreign-ports name))) (not (funcall port-check-fn requested)) (hive-mcp-cider-sessions-claim-port requested name)) requested (hive-mcp-cider-sessions-find-available-port port-check-fn name)))
 
 (defun hive-mcp-cider-sessions-make-session (port &rest kvs)
   "Create a session plist with PORT and optional KVS overrides.\nDefaults: :process nil, :buffer nil, :agent-id nil, :owner-id nil,\n:project-dir nil, :owned? nil, :repl-type 'clj, :status 'starting,\n:cider-buffer nil, :timer nil."
