@@ -16,6 +16,8 @@
 
 (require 'ert)
 
+(require 'json)
+
 (require 'hive-mcp-cider-sessions)
 
 (ert-deftest hive-mcp-cider-sessions-test-register-validates-name nil "Session names must be non-nil strings." (hive-mcp-cider-sessions-clear-all) (unwind-protect
@@ -267,6 +269,67 @@
 (ert-deftest hive-mcp-cider-sessions-test-failed-session-frees-port nil "A session that failed with a dead process no longer holds its port." (should-not (hive-mcp-cider-sessions-port-holding-p (list :port 7940 :status 'error))) (should (hive-mcp-cider-sessions-port-holding-p (list :port 7940 :status 'starting))) (should (hive-mcp-cider-sessions-port-holding-p (list :port 7940 :status 'stale))) (should-not (hive-mcp-cider-sessions-port-holding-p (list :status 'starting))))
 
 (ert-deftest hive-mcp-cider-sessions-test-parse-claim-owner nil "Claim targets parse as (PID . NAME); anything else is nil." (should (equal '(42 . "a:b") (hive-mcp-cider-sessions-parse-claim-owner "42:a:b"))) (should-not (hive-mcp-cider-sessions-parse-claim-owner "nope")) (should-not (hive-mcp-cider-sessions-parse-claim-owner ":x")) (should-not (hive-mcp-cider-sessions-parse-claim-owner nil)))
+
+(defun hive-mcp-cider-sessions-test--write-spawns (root daemon dirs &optional rows)
+  "Publish a cider-spawns.json under ROOT/DAEMON naming project DIRS, plus ROWS."
+  (let* ((dir (expand-file-name daemon root)))
+    (make-directory dir t)
+    (with-temp-file (expand-file-name "cider-spawns.json" dir) (insert (json-encode (list :server daemon :sessions (vconcat (append (mapcar (lambda (d)
+    (list :name "x" :port 1 :status "error" :project-dir d)) dirs) rows))))))))
+
+(ert-deftest hive-mcp-cider-sessions-test-starting-session-port-skipped nil "A port a session still starting holds, in this registry or in another\ndaemon's published one, is never handed to another spawn." (hive-mcp-cider-sessions-clear-all) (let* ((root (make-temp-file "hive-mcp-cider-state" t)))
+    (unwind-protect
+    (let* ((hive-mcp-cider-sessions-port-claim-dir (expand-file-name "claims" root))
+        (hive-mcp-cider-sessions-spawn-state-root (expand-file-name "state" root))
+        (hive-mcp-cider-sessions-port-live-fn (lambda (_port)
+    nil))
+        (hive-mcp-cider-sessions-port-base 7940)
+        (hive-mcp-cider-sessions-port-max 7949))
+    (hive-mcp-cider-sessions-test--write-spawns hive-mcp-cider-sessions-spawn-state-root "other-daemon" nil (list (list :name "booting" :port 7940 :status "starting" :project-dir "/elsewhere/")))
+    (hive-mcp-cider-sessions-register "local" (hive-mcp-cider-sessions-make-session 7941 :status 'starting))
+    (should (equal 7942 (hive-mcp-cider-sessions-reserve-port "next" (lambda (_port)
+    nil) 7940))))
+  (hive-mcp-cider-sessions-clear-all)
+  (delete-directory root t))))
+
+(defun hive-mcp-cider-sessions-test--worktree (root name port)
+  "Make worktree NAME under ROOT whose .nrepl-port names PORT; return its dir."
+  (let* ((dir (file-name-as-directory (expand-file-name name root))))
+    (make-directory dir t)
+    (with-temp-file (expand-file-name ".nrepl-port" dir) (insert (number-to-string port)))
+    dir))
+
+(ert-deftest hive-mcp-cider-sessions-test-live-port-file-of-other-worktree-skipped nil "A port the live .nrepl-port of another published worktree names is skipped." (hive-mcp-cider-sessions-clear-all) (let* ((root (make-temp-file "hive-mcp-cider-state" t)))
+    (unwind-protect
+    (let* ((hive-mcp-cider-sessions-port-claim-dir (expand-file-name "claims" root))
+        (hive-mcp-cider-sessions-spawn-state-root (expand-file-name "state" root))
+        (hive-mcp-cider-sessions-port-live-fn (lambda (port)
+    (equal port 7940)))
+        (hive-mcp-cider-sessions-port-base 7940)
+        (hive-mcp-cider-sessions-port-max 7949)
+        (other (hive-mcp-cider-sessions-test--worktree root "other" 7940))
+        (mine (hive-mcp-cider-sessions-test--worktree root "mine" 7940)))
+    (hive-mcp-cider-sessions-test--write-spawns hive-mcp-cider-sessions-spawn-state-root "server" (list other))
+    (hive-mcp-cider-sessions-register "mine" (hive-mcp-cider-sessions-make-session nil :project-dir mine))
+    (should (equal 7941 (hive-mcp-cider-sessions-reserve-port "mine" (lambda (_port)
+    nil) 7940))))
+  (hive-mcp-cider-sessions-clear-all)
+  (delete-directory root t))))
+
+(ert-deftest hive-mcp-cider-sessions-test-stale-port-file-does-not-block nil "A .nrepl-port whose process is gone does not keep its port from a spawn." (hive-mcp-cider-sessions-clear-all) (let* ((root (make-temp-file "hive-mcp-cider-state" t)))
+    (unwind-protect
+    (let* ((hive-mcp-cider-sessions-port-claim-dir (expand-file-name "claims" root))
+        (hive-mcp-cider-sessions-spawn-state-root (expand-file-name "state" root))
+        (hive-mcp-cider-sessions-port-live-fn (lambda (_port)
+    nil))
+        (hive-mcp-cider-sessions-port-base 7940)
+        (hive-mcp-cider-sessions-port-max 7949)
+        (other (hive-mcp-cider-sessions-test--worktree root "other" 7940)))
+    (hive-mcp-cider-sessions-test--write-spawns hive-mcp-cider-sessions-spawn-state-root "server" (list other))
+    (should (equal 7940 (hive-mcp-cider-sessions-reserve-port "mine" (lambda (_port)
+    nil) 7940))))
+  (hive-mcp-cider-sessions-clear-all)
+  (delete-directory root t))))
 
 (defun hive-mcp-cider-sessions-test-run-tests ()
   "Run all named-session registry ERT tests in batch."

@@ -2,6 +2,7 @@
   "Named CIDER session registry and port allocation.")
 
 (require 'cl-lib)
+(require 'json)
 
 ;; ============================================================================
 ;; Configuration
@@ -355,14 +356,117 @@ EXCEPT-NAME's."
              hive-mcp-cider-sessions--registry)
     ports))
 
+(defcustom hive-mcp-cider-sessions-spawn-state-root nil
+  "Root holding <server>/cider-spawns.json of every daemon on this host.
+nil uses `hive-mcp-cider-spawnwatch-root-directory' when that is loaded."
+  :type '(choice (const :tag "Derived" nil) directory)
+  :group 'hive-mcp-cider)
+
+(defn- -state-root []
+  "Root under which daemons publish cider-spawns.json, or nil."
+  (or hive-mcp-cider-sessions-spawn-state-root
+      (when (fboundp 'hive-mcp-cider-spawnwatch-root-directory)
+        (hive-mcp-cider-spawnwatch-root-directory))))
+
+(defn published-sessions []
+  "Session rows of the cider-spawns.json of every daemon under the state root,
+each with :server set to its daemon."
+  (let [root (-state-root)
+        rows '()]
+    (when (and root (file-directory-p root))
+      (dolist (daemon (directory-files root t "^[^.]"))
+        (let [file (expand-file-name "cider-spawns.json" daemon)]
+          (when (file-readable-p file)
+            (condition-case nil
+                (let* [json-object-type 'plist
+                       json-array-type 'list
+                       state (json-read-file file)]
+                  (dolist (s (plist-get state :sessions))
+                    (push (plist-put (copy-sequence s) :server (file-name-nondirectory daemon))
+                          rows)))
+              (error nil))))))
+    rows))
+
+(defn published-project-dirs []
+  "Project dirs named in the cider-spawns.json of every daemon under the state root."
+  (delq nil (mapcar (lambda (s)
+                      (let [d (plist-get s :project-dir)]
+                        (when (stringp d) d)))
+                    (published-sessions))))
+
+(defn other-daemon-ports []
+  "Ports of sessions another daemon published as starting, connecting or connected."
+  (let [me (or (bound-and-true-p server-name) "server")]
+    (delq nil (mapcar (lambda (s)
+                        (let [port (plist-get s :port)]
+                          (when (and (integerp port)
+                                     (not (equal me (plist-get s :server)))
+                                     (member (plist-get s :status)
+                                             '("starting" "connecting" "connected")))
+                            port)))
+                      (published-sessions)))))
+
+(defn canonical-dir [dir]
+  "DIR with symlinks resolved, as a directory name."
+  (file-name-as-directory (file-truename (expand-file-name dir))))
+
+(defn known-project-dirs [&optional except-dir]
+  "Project dirs of the sessions in this registry and in every published spawn
+registry, EXCEPT-DIR removed."
+  (let [dirs (published-project-dirs)
+        skip (when except-dir (canonical-dir except-dir))]
+    (maphash (lambda (_name props)
+               (let [d (plist-get props :project-dir)]
+                 (when (stringp d) (push d dirs))))
+             hive-mcp-cider-sessions--registry)
+    (cl-remove skip (delete-dups (mapcar #'hive-mcp-cider-sessions-canonical-dir dirs))
+               :test #'equal)))
+
+(defn port-listener-pid [port]
+  "PID of the process listening on TCP PORT on this host, or nil."
+  (let [out (ignore-errors
+              (with-output-to-string
+                (call-process "lsof" nil standard-output nil
+                              "-t" "-sTCP:LISTEN" (format "-iTCP:%d" port))))]
+    (when (and out (string-match "^[0-9]+" out))
+      (string-to-number (match-string 0 out)))))
+
+(defvar hive-mcp-cider-sessions-port-live-fn
+  (lambda (port) (and (hive-mcp-cider-sessions-port-listener-pid port) t))
+  "Predicate (PORT) -> non-nil when a live process listens on PORT.")
+
+(defn port-file-ports [dirs]
+  "Ports named by the .nrepl-port of DIRS whose process is alive."
+  (let [ports '()]
+    (dolist (d dirs)
+      (let [file (expand-file-name ".nrepl-port" d)]
+        (when (file-readable-p file)
+          (let [port (string-to-number
+                      (with-temp-buffer
+                        (insert-file-contents file)
+                        (string-trim (buffer-string))))]
+            (when (and (> port 0)
+                       (funcall hive-mcp-cider-sessions-port-live-fn port))
+              (push port ports))))))
+    ports))
+
+(defn foreign-ports [&optional name]
+  "Ports held by registered sessions other than NAME, starting ones included,
+ports another daemon's published sessions hold, and ports named by the live
+.nrepl-port of every known project dir other than NAME's."
+  (let [own-dir (when name (get-prop name :project-dir))]
+    (append (held-ports name)
+            (other-daemon-ports)
+            (port-file-ports (known-project-dirs own-dir)))))
+
 (defn find-available-port [port-check-fn &optional name]
   "Find next available port in the session range.
 PORT-CHECK-FN is a predicate (port) -> bool that returns t if port is in use.
-A port a registered session holds is skipped without probing. With NAME, the
-returned port is also atomically claimed for session NAME (`claim-port'), so
-no other selection, in this Emacs or another, is handed it until released."
+A port in `foreign-ports' is skipped without probing. With NAME, the returned
+port is also atomically claimed for session NAME (`claim-port'), so no other
+selection, in this Emacs or another, is handed it until released."
   (let [port hive-mcp-cider-sessions-port-base
-        used-ports (held-ports)]
+        used-ports (foreign-ports name)]
     (while (and (<= port hive-mcp-cider-sessions-port-max)
                 (or (member port used-ports)
                     (funcall port-check-fn port)
@@ -381,7 +485,7 @@ finds it free and the claim succeeds; otherwise, and with no REQUESTED, the
 next free port of the range is claimed (`find-available-port'). The claim is
 released by `release-port', `unregister' or `clear-all'."
   (if (and (integerp requested)
-           (not (member requested (held-ports name)))
+           (not (member requested (foreign-ports name)))
            (not (funcall port-check-fn requested))
            (claim-port requested name))
       requested
