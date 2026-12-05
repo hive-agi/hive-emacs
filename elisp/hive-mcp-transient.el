@@ -46,6 +46,12 @@
 
 (declare-function hive-mcp-hivemind-clear "hive-mcp-hivemind" nil)
 
+(declare-function olympus-toggle-popup "hive-mcp-olympus" nil)
+
+(declare-function olympus-show-panels "hive-mcp-olympus" nil)
+
+(declare-function olympus-hide-panels "hive-mcp-olympus" nil)
+
 (declare-function hive-mcp-channel-connect "hive-mcp-channel" nil)
 
 (declare-function hive-mcp-channel-disconnect "hive-mcp-channel" nil)
@@ -72,7 +78,8 @@
 
 (transient-define-prefix hive-mcp-transient-hivemind-menu ()
   "Hivemind swarm menu."
-  ["Hivemind" ("s" "Agent status" hive-mcp-hivemind-status) ("l" "Show log" hive-mcp-hivemind-show-log) ("c" "Clear state" hive-mcp-hivemind-clear)])
+  ["Hivemind" ("s" "Agent status" hive-mcp-hivemind-status) ("l" "Show log" hive-mcp-hivemind-show-log) ("c" "Clear state" hive-mcp-hivemind-clear)]
+  ["Olympus Panels" ("p" "Toggle auto-popup" olympus-toggle-popup) ("o" "Show panels" olympus-show-panels) ("h" "Hide panels" olympus-hide-panels)])
 
 (transient-define-prefix hive-mcp-transient-connection-menu ()
   "Connection management menu."

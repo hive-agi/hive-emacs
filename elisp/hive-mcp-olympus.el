@@ -15,6 +15,112 @@
 
 (require 'olympus-ui)
 
+(defvar hive-vessel-suppress-popup nil
+  "When non-nil, suppress `display-buffer' on hive-vessel panel repaints.\nMay be t, a buffer-name regexp string, or a predicate taking a buffer.")
+
+(defcustom hive-mcp-olympus-panel-buffer-regexp "^\\*hive:olympus/"
+  "Regexp matching Olympus vessel panel buffer names.\nCovers `*hive:olympus/tab-N*', `*hive:olympus/operator*',\n`*hive:olympus/focus*', `*hive:olympus/transcript*', and any\nfuture `*hive:olympus/*' panels."
+  :group 'olympus-ui
+  :type 'regexp)
+
+(defcustom hive-mcp-olympus-auto-popup t
+  "When non-nil, Olympus panel updates may pop up windows automatically.\nWhen nil, `*hive:olympus/*' panel buffers keep updating silently in the\nbackground without opening windows while you browse code.\nToggle interactively with `olympus-toggle-popup'."
+  :group 'olympus-ui
+  :type 'boolean
+  :set (lambda (sym val) (set-default sym val) (when (fboundp (quote hive-mcp-olympus--sync-popup-policy)) (hive-mcp-olympus--sync-popup-policy))))
+
+(defvar hive-mcp-olympus--explicit-display nil
+  "Non-nil while an explicit user command is displaying Olympus panels.")
+
+(defun hive-mcp-olympus--panel-buffer-name (buf-or-name)
+  "Return the string buffer name of BUF-OR-NAME, or nil."
+  (cond
+  ((bufferp buf-or-name) (buffer-name buf-or-name))
+  ((stringp buf-or-name) buf-or-name)
+  (t nil)))
+
+(defun hive-mcp-olympus--panel-buffer-p (buf-or-name)
+  "Return non-nil when BUF-OR-NAME matches `hive-mcp-olympus-panel-buffer-regexp'."
+  (let* ((name (hive-mcp-olympus--panel-buffer-name buf-or-name)))
+    (and name (stringp hive-mcp-olympus-panel-buffer-regexp) (string-match-p hive-mcp-olympus-panel-buffer-regexp name))))
+
+(defun hive-mcp-olympus--panel-buffers ()
+  "Return live Olympus panel buffers sorted by buffer name."
+  (let* ((matched nil))
+    (dolist (buf (buffer-list))
+    (when (hive-mcp-olympus--panel-buffer-p buf)
+    (push buf matched)))
+    (clel-sort (lambda (a b)
+    (string< (buffer-name a) (buffer-name b))) matched)))
+
+(defun hive-mcp-olympus--suppress-popup-p (buf)
+  "Predicate for `hive-vessel-suppress-popup': non-nil suppresses BUF."
+  (and (not hive-mcp-olympus-auto-popup) (not hive-mcp-olympus--explicit-display) (hive-mcp-olympus--panel-buffer-p buf)))
+
+(defun hive-mcp-olympus--suppress-display-buffer-p (buffer-name _action)
+  "Condition for `display-buffer-alist' suppressing Olympus auto-popups."
+  (and (not hive-mcp-olympus-auto-popup) (not hive-mcp-olympus--explicit-display) (hive-mcp-olympus--panel-buffer-p buffer-name)))
+
+(defun hive-mcp-olympus--sync-popup-policy ()
+  "Synchronize `hive-vessel-suppress-popup' and `display-buffer-alist'\nwith `hive-mcp-olympus-auto-popup'."
+  (setq display-buffer-alist (assq-delete-all #'hive-mcp-olympus--suppress-display-buffer-p display-buffer-alist))
+  (if hive-mcp-olympus-auto-popup (when (eq hive-vessel-suppress-popup #'hive-mcp-olympus--suppress-popup-p)
+    (setq hive-vessel-suppress-popup nil)) (progn
+  (when (or (null hive-vessel-suppress-popup) (eq hive-vessel-suppress-popup #'hive-mcp-olympus--suppress-popup-p))
+    (setq hive-vessel-suppress-popup #'hive-mcp-olympus--suppress-popup-p))
+  (push (cons #'hive-mcp-olympus--suppress-display-buffer-p (list '(display-buffer-no-window) (cons 'allow-no-window t))) display-buffer-alist)))
+  hive-mcp-olympus-auto-popup)
+
+(defun hive-mcp-olympus-hide-panels ()
+  "Hide all windows displaying Olympus panel buffers without killing them.\nThe buffers stay alive and continue updating silently in the background.\nReturns the number of windows hidden."
+  (interactive)
+  (let* ((bufs (hive-mcp-olympus--panel-buffers))
+        (hidden 0))
+    (dolist (buf bufs)
+    (bury-buffer buf))
+    (dolist (buf bufs)
+    (dolist (win (get-buffer-window-list buf nil t))
+    (when (window-live-p win)
+    (if (one-window-p t (window-frame win)) (progn
+  (with-selected-window win (bury-buffer))
+  (when (hive-mcp-olympus--panel-buffer-p (window-buffer win))
+    (let* ((fallback nil))
+    (dolist (cand (buffer-list))
+    (when (and (null fallback) (not (hive-mcp-olympus--panel-buffer-p cand)) (not (string-prefix-p " " (buffer-name cand))))
+    (setq fallback cand)))
+    (when fallback
+    (set-window-buffer win fallback))))) (delete-window win))
+    (setq hidden (1+ hidden)))))
+    (when (called-interactively-p 'interactive)
+    (message "[olympus] Hid %d panel window(s)" hidden))
+    hidden))
+
+(defun hive-mcp-olympus-show-panels ()
+  "Display all live Olympus panel buffers explicitly.\nWorks even when `hive-mcp-olympus-auto-popup' is nil."
+  (interactive)
+  (let* ((bufs (hive-mcp-olympus--panel-buffers)))
+    (if (null bufs) (when (called-interactively-p 'interactive)
+    (message "[olympus] No Olympus panel buffers exist yet")) (let* ((hive-mcp-olympus--explicit-display t))
+    (dolist (buf bufs)
+    (unless (get-buffer-window buf t)
+    (display-buffer buf)))))
+    bufs))
+
+(defun hive-mcp-olympus-toggle-popup (&optional arg)
+  "Toggle automatic pop-up display of Olympus panel buffers.\nWith prefix argument ARG, enable auto-popup if positive, disable\notherwise. When disabled, currently visible `*hive:olympus/*' panel\nwindows are hidden and future updates happen silently in the background\nuntil re-enabled or shown with `olympus-show-panels'."
+  (interactive "P")
+  (let* ((new-val (if (null arg) (not hive-mcp-olympus-auto-popup) (> (prefix-numeric-value arg) 0))))
+    (setq hive-mcp-olympus-auto-popup new-val)
+    (hive-mcp-olympus--sync-popup-policy)
+    (if new-val (progn
+  (hive-mcp-olympus-show-panels)
+  (message "[olympus] Auto-popup ON")) (progn
+  (hive-mcp-olympus-hide-panels)
+  (message "[olympus] Auto-popup OFF (panels update silently; M-x olympus-show-panels to view)")))
+    new-val))
+
+(hive-mcp-olympus--sync-popup-policy)
+
 (defalias 'hive-olympus (lambda ()
     "Open the Olympus grid UI."
     (interactive)
@@ -26,6 +132,12 @@
     (interactive)
     (olympus-ui-show)))
 
+(defalias 'olympus-toggle-popup #'hive-mcp-olympus-toggle-popup "Toggle automatic pop-up display of Olympus panel buffers.")
+
+(defalias 'olympus-hide-panels #'hive-mcp-olympus-hide-panels "Hide all windows displaying Olympus panel buffers.")
+
+(defalias 'olympus-show-panels #'hive-mcp-olympus-show-panels "Display all live Olympus panel buffers.")
+
 (defvar hive-mcp-olympus-mode-map (make-sparse-keymap)
   "Keymap for `hive-mcp-olympus-mode'.")
 
@@ -35,8 +147,10 @@
 
 (define-key hive-mcp-olympus-mode-map (kbd "C-c h A") #'olympus-ui-arrange-windows)
 
+(define-key hive-mcp-olympus-mode-map (kbd "C-c h p") #'olympus-toggle-popup)
+
 (define-minor-mode hive-mcp-olympus-mode
-  "Global minor mode for Olympus grid keybindings and notifications.\nWhen enabled, provides C-c h o to open the Olympus grid."
+  "Global minor mode for Olympus grid keybindings and notifications.\nWhen enabled, provides C-c h o to open the Olympus grid and C-c h p to\ntoggle Olympus panel auto-popups."
   :global t
   :lighter " Olympus"
   :keymap hive-mcp-olympus-mode-map)

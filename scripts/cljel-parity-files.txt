@@ -26,6 +26,7 @@ hive_mcp/addons/eca.cljel
 hive_mcp/addons/ellama.cljel
 hive_mcp/addons/gptel.cljel
 hive_mcp/addons/hive_mcp_olympus.cljel
+hive_mcp/addons/hive_mcp_olympus_test.cljel
 hive_mcp/addons/hooks.cljel
 hive_mcp/addons/kanban/board.cljel
 hive_mcp/addons/kanban/protocol.cljel
