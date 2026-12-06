@@ -77,12 +77,6 @@
                 ([code] (respond code))
                 ([code _ms] (respond code)))}))
 
-(defn- default-traffic
-  "The traffic that reached the implicit default connection -- must always be
-   empty for a named-session request."
-  [traffic]
-  (filter #(= :default %) traffic))
-
 ;;; =============================================================================
 ;;; THE INCIDENT: a registered session that is still starting
 ;;; =============================================================================
