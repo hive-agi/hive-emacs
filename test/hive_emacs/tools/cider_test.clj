@@ -358,7 +358,13 @@
         (is (str/includes? (:text resp) "no reply within 10s"))))))
 
 (deftest resolve-named-session-lists-known-sessions
-  (is (= {:ok "a"} (select-keys (cider/resolve-named-session [{:name "a"}] "a") [:ok])))
+  ;; A registry row always carries :status -- list-all emits it. Connected
+  ;; resolves; a name the registry does not hold is :cider/unknown-session.
+  (is (= {:ok "a"}
+         (select-keys (cider/resolve-named-session [{:name "a" :status "connected"}] "a") [:ok])))
+  (is (= :cider/session-starting
+         (:error (cider/resolve-named-session [{:name "a" :status "starting"}] "a")))
+      "a registered but not-connected name is refused, never resolved")
   (let [r (cider/resolve-named-session [] "x")]
     (is (= :cider/unknown-session (:error r)))
     (is (str/includes? (:message r) "(none)"))))
