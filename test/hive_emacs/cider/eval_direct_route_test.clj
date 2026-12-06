@@ -22,7 +22,8 @@
   (binding [cider/*eval-fn*          emacs
             cider/*attention-fn*     (constantly nil)
             cider/*direct-eval-fn*   direct
-            eval-port/*port-file-fn* {"/wt" "7946\n"}]
+            eval-port/*port-file-fn* {"/wt" "7946\n"}
+            eval-port/*sessions-fn*  (constantly [])]
     (let [resp (cider/handle-eval params)]
       {:error? (boolean (:isError resp))
        :text   (str (:text resp) (get-in resp [:content 0 :text]))})))

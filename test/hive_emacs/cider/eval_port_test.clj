@@ -40,6 +40,10 @@
     {:calls calls
      :eval-fn (fn ([code] (answer code)) ([code _] (answer code)))}))
 
+(def ^:dynamic *published*
+  "Session rows the published registry (cider-spawns.json) holds."
+  [])
+
 (defn- run
   "Run handle-eval with the Emacs stub. DIRECT is the direct-nREPL boundary;
    the default answers unreachable, so these tests exercise the Emacs route
@@ -52,7 +56,8 @@
    (binding [cider/*eval-fn*          (:eval-fn stub)
              cider/*attention-fn*     (constantly nil)
              cider/*direct-eval-fn*   direct
-             eval-port/*port-file-fn* (fn [dir] (get port-files dir))]
+             eval-port/*port-file-fn* (fn [dir] (get port-files dir))
+             eval-port/*sessions-fn*  (constantly *published*)]
      (let [resp (cider/handle-eval params)]
        {:error? (boolean (:isError resp))
         :text   (str (:text resp) (get-in resp [:content 0 :text]))}))))
@@ -123,3 +128,55 @@
     (is (= {:port 7946 :source "/wt/.nrepl-port"} (:ok (eval-port/resolve-port {} "/wt"))))
     (is (nil? (:ok (eval-port/resolve-port {} "/none"))))
     (is (nil? (:ok (eval-port/resolve-port {} nil))))))
+
+(defn- tmp-dir [prefix]
+  (.toFile (java.nio.file.Files/createTempDirectory
+            prefix (make-array java.nio.file.attribute.FileAttribute 0))))
+
+(deftest a-port-file-naming-another-projects-session-is-refused
+  (let [mine   (tmp-dir "eval-port-mine")
+        theirs (tmp-dir "eval-port-theirs")
+        stub   (emacs [] refuse-connect)
+        direct (atom [])
+        out    (binding [*published* [{:name "theirs" :port 7946 :status "connected"
+                                       :project-dir (str theirs "/")}]]
+                 (run stub {(str mine) "7946\n"} {:code "1" :directory (str mine)}
+                      (fn [port _ _] (swap! direct conj port) {:ok "1"})))]
+    (is (:error? out))
+    (doseq [s ["7946" (str theirs) (str mine) "theirs"]]
+      (is (str/includes? (:text out) s) s))
+    (is (empty? @direct) "nothing was evaluated on the foreign port")
+    (is (empty? @(:calls stub)))))
+
+(deftest a-port-file-naming-a-starting-foreign-session-is-refused
+  (binding [eval-port/*port-file-fn* {"/a" "7950"}
+            eval-port/*sessions-fn*  (constantly [{:name "b" :port 7950 :status "starting"
+                                                   :project-dir "/b"}])]
+    (let [r (eval-port/resolve-port {} "/a")]
+      (is (= :cider/port-foreign-project (:error r)))
+      (is (str/includes? (:message r) "/b"))
+      (is (str/includes? (:message r) "/a")))))
+
+(deftest the-callers-own-session-is-unchanged-through-a-symlink-and-slash
+  (let [real (tmp-dir "eval-port-real")
+        link (java.io.File. (str real "-link"))]
+    (java.nio.file.Files/createSymbolicLink
+     (.toPath link) (.toPath real) (make-array java.nio.file.attribute.FileAttribute 0))
+    (try
+      (let [direct (atom [])
+            out    (binding [*published* [{:name "mine" :port 7946 :status "connected"
+                                           :project-dir (str real "/")}]]
+                     (run (emacs [] refuse-connect) {(str link) "7946"}
+                          {:code "(+ 1 2)" :directory (str link)}
+                          (fn [port _ _] (swap! direct conj port) {:ok "3"})))]
+        (is (not (:error? out)) (:text out))
+        (is (= [7946] @direct)))
+      (finally (.delete link)))))
+
+(deftest a-port-with-no-registered-or-only-dead-session-keeps-todays-route
+  (doseq [published [[] [{:name "old" :port 7946 :status "error" :project-dir "/elsewhere"}]
+                     [{:name "nodir" :port 7946 :status "connected"}]]]
+    (binding [eval-port/*port-file-fn* {"/wt" "7946"}
+              eval-port/*sessions-fn*  (constantly published)]
+      (is (= {:port 7946 :source "/wt/.nrepl-port"}
+             (:ok (eval-port/resolve-port {} "/wt")))))))
