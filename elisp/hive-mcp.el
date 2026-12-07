@@ -81,6 +81,8 @@
 
 (declare-function hive-mcp-addons-setup "hive-mcp-addons")
 
+(require 'hive-mcp-olympus nil t)
+
 (when (require 'transient nil t)
     (require 'hive-mcp-transient nil t))
 
