@@ -6,7 +6,7 @@
 
         ;; DataScript for daemon store (DaemonDS)
         datascript/datascript {:mvn/version "1.8.1"}
-        org.replikativ/persistent-sorted-set {:mvn/version "0.5.145"}
+        org.replikativ/persistent-sorted-set {:mvn/version "0.5.149"}
 
         ;; hive-dsl — Result monad, rescue/guard DSL
         io.github.hive-agi/hive-dsl {:mvn/version "0.7.2"}
