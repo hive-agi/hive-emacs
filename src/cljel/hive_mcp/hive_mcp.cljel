@@ -114,6 +114,9 @@ every idle, so that is the one that matters."
 ;; Forward declaration for byte-compiler
 (declare-function hive-mcp-addons-setup "hive-mcp-addons")
 
+;; Optional: Olympus panel popup control & grid UI
+(require 'hive-mcp-olympus nil t)
+
 ;; Optional: transient menus
 (when (require 'transient nil t)
   (require 'hive-mcp-transient nil t))
