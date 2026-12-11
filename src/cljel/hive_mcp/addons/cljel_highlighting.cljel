@@ -1,0 +1,118 @@
+(ns hive-mcp-cljel-highlighting
+  "Font-lock, imenu and indentation support for ClojureElisp in Clojure modes.
+
+Load this feature after clojure-mode to add Emacs Lisp definitions and forms
+for .cljel buffers. It supports both classic clojure-mode and clojure-ts-mode.")
+
+(require 'cl-lib)
+(require 'font-lock)
+(require 'imenu)
+
+(defconst hive-mcp-cljel-highlighting--definition-regexp
+  "^[ \\t]*(\\(defcustom\\|defgroup\\|defconst\\|defvar-local\\|defvar\\|defface\\|defsubst\\|defun\\|defmacro\\|define-derived-mode\\|define-minor-mode\\|defalias\\)[ \\t\\n]+#?'?\\([[:alnum:]_+*/<=>!?$%&.-]+\\)"
+  "Regexp matching an Emacs Lisp definer (group 1) and its name (group 2).")
+
+(defconst hive-mcp-cljel-highlighting--font-lock-keywords
+  (list
+   ;; Emacs Lisp variable, face and function definers. The regexp's final
+   ;; capture is the defined name, including the quoted name in defalias.
+   (list hive-mcp-cljel-highlighting--definition-regexp
+         '(1 font-lock-keyword-face t)
+         '(2 font-lock-function-name-face t))
+   ;; These forms are meaningful in ClojureElisp but are not Clojure forms.
+   '("\\_<\\(elisp-cond\\|interactive\\|setq\\|setq-local\\|with-current-buffer\\|save-excursion\\|with-selected-window\\|with-temp-buffer\\|save-restriction\\|save-match-data\\|unwind-protect\\|catch\\|throw\\|defgroup\\|defcustom\\|defface\\|defvar-local\\|define-derived-mode\\|define-minor-mode\\|defalias\\)\\_>"
+     (1 font-lock-keyword-face t))
+   ;; Elisp symbol quoting is common in .cljel source, and should read like
+   ;; a quoted constant rather than a stray Clojure reader prefix.
+   '("'\\([[:alpha:]_][[:alnum:]_+*/<=>!?$%&./:-]*\\)"
+     (1 font-lock-constant-face t)))
+  "Additional font-lock keywords used by `hive-mcp-cljel-mode'.")
+
+(defconst hive-mcp-cljel-highlighting--ts-indent-rules
+  '(("elisp-cond" . ((:block 0)))
+    ("with-current-buffer" . ((:block 1)))
+    ("save-excursion" . ((:block 0)))
+    ("with-selected-window" . ((:block 1))))
+  "Tree-sitter indentation rules matching the Emacs Lisp forms.")
+
+(defvar-local hive-mcp-cljel-highlighting--imenu-original-function nil
+  "The imenu function which was installed before .cljel customization.")
+
+(defun hive-mcp-cljel-highlighting--imenu-definitions ()
+  "Return imenu entries for Emacs Lisp definitions in the current buffer."
+  (let (definitions)
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward
+              hive-mcp-cljel-highlighting--definition-regexp nil t)
+        (push (cons (match-string-no-properties 1) (match-beginning 1))
+              definitions)))
+    (nreverse definitions)))
+
+(defun hive-mcp-cljel-highlighting--imenu-create-index ()
+  "Call the previous imenu indexer and append .cljel definitions."
+  (let ((base (and hive-mcp-cljel-highlighting--imenu-original-function
+                   (funcall hive-mcp-cljel-highlighting--imenu-original-function)))
+        (definitions (hive-mcp-cljel-highlighting--imenu-definitions)))
+    (if definitions
+        (append base (list (cons "Emacs Lisp" definitions)))
+      base)))
+
+(defun hive-mcp-cljel-highlighting--install-classic-indents ()
+  "Register Clojure-mode indentation specs for ClojureElisp forms."
+  (when (fboundp 'put-clojure-indent)
+    (put-clojure-indent 'elisp-cond 0)
+    (put-clojure-indent 'with-current-buffer 1)
+    (put-clojure-indent 'save-excursion 0)
+    (put-clojure-indent 'with-selected-window 1)))
+
+(defun hive-mcp-cljel-highlighting--install-ts-indents ()
+  "Install buffer-local Clojure tree-sitter indentation specs."
+  (when (boundp 'clojure-ts--semantic-indent-rules-cache)
+    (setq-local clojure-ts--semantic-indent-rules-cache
+                (append hive-mcp-cljel-highlighting--ts-indent-rules
+                        clojure-ts--semantic-indent-rules-cache))))
+
+(defun hive-mcp-cljel-highlighting--install-imenu ()
+  "Wrap this buffer's imenu indexer with ClojureElisp definition entries."
+  (unless (eq imenu-create-index-function
+              'hive-mcp-cljel-highlighting--imenu-create-index)
+    (setq-local hive-mcp-cljel-highlighting--imenu-original-function
+                imenu-create-index-function)
+    (setq-local imenu-create-index-function
+                'hive-mcp-cljel-highlighting--imenu-create-index)))
+
+(define-minor-mode hive-mcp-cljel-mode
+  "Highlight Emacs Lisp forms and definitions in ClojureElisp buffers."
+  :lighter " CLJEL"
+  (if hive-mcp-cljel-mode
+      (progn
+        (font-lock-add-keywords nil
+                                hive-mcp-cljel-highlighting--font-lock-keywords
+                                'append)
+        (hive-mcp-cljel-highlighting--install-classic-indents)
+        (hive-mcp-cljel-highlighting--install-ts-indents)
+        (hive-mcp-cljel-highlighting--install-imenu)
+        (font-lock-flush))
+    (font-lock-remove-keywords nil
+                               hive-mcp-cljel-highlighting--font-lock-keywords)
+    (font-lock-flush)))
+
+(defun hive-mcp-cljel-highlighting--maybe-enable ()
+  "Enable `hive-mcp-cljel-mode' in .cljel buffers using a Clojure mode."
+  (when (and buffer-file-name
+             (string-suffix-p ".cljel" buffer-file-name)
+             (or (derived-mode-p 'clojure-mode)
+                 (derived-mode-p 'clojure-ts-mode)))
+    (hive-mcp-cljel-mode 1)))
+
+(add-hook 'clojure-mode-hook
+          'hive-mcp-cljel-highlighting--maybe-enable)
+(add-hook 'clojure-ts-mode-hook
+          'hive-mcp-cljel-highlighting--maybe-enable)
+
+;; Install the classic mode as the default handler; users who prefer
+;; clojure-ts-mode can select it normally (or use major-mode remapping).
+(add-to-list 'auto-mode-alist '("\\.cljel\\'" . clojure-mode))
+
+(provide 'hive-mcp-cljel-highlighting)
