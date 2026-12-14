@@ -105,6 +105,8 @@
         (process (hive-mcp-cider-nrepl-launch-process name the-port rtype dir extra-args aliases extra-deps middleware))
         (timer (hive-mcp-cider-connection-arm-connect-timer name hive-mcp-cider-connection-spawn-initial-delay)))
     (hive-mcp-cider-sessions-update-props name :port the-port :process process :buffer (format "*nREPL-%s*" name) :agent-id agent-id :owner-id owner-id :timer timer)
+    (when dir
+    (hive-mcp-cider-sessions-write-port-file dir the-port))
     (hive-mcp-cider-connection-watch-spawn-process name process (when (< attempt hive-mcp-cider-connection-spawn-port-retries)
     (lambda ()
     (hive-mcp-cider--spawn-attempt (+ attempt 1) name repl-type nil dir agent-id extra-args aliases extra-deps middleware owner-id))))

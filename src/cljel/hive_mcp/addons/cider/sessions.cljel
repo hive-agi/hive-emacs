@@ -163,6 +163,45 @@ Returns non-nil when a claim link was removed. Another owner's claim is left."
           (error nil))))))
 
 ;; ============================================================================
+;; Port File (<project-dir>/.nrepl-port, owned by the session that spawned it)
+;; ============================================================================
+
+(defn port-file-path [dir]
+  "Path of DIR's .nrepl-port, or nil when DIR is not a non-empty string. Pure."
+  (when (and (stringp dir) (not (string= dir "")))
+    (expand-file-name ".nrepl-port" dir)))
+
+(defn port-file-port [dir]
+  "The port DIR's .nrepl-port names, or nil when it is absent or unreadable."
+  (let [file (port-file-path dir)]
+    (when (and file (file-readable-p file))
+      (let [n (string-to-number
+               (with-temp-buffer
+                 (insert-file-contents file)
+                 (string-trim (buffer-string))))]
+        (when (> n 0) n)))))
+
+(defn write-port-file [dir port]
+  "Write PORT to DIR's .nrepl-port. A spawn owns the file of its own project
+dir, so an agent reading it is pointed at this session. Never signals; returns
+non-nil when the file was written."
+  (let [file (port-file-path dir)]
+    (when (and file (integerp port) (file-directory-p dir))
+      (condition-case nil
+          (progn (with-temp-file file (insert (number-to-string port))) t)
+        (error nil)))))
+
+(defn remove-port-file [dir port]
+  "Delete DIR's .nrepl-port when it names PORT. A file naming another port
+belongs to another REPL and is left alone. Never signals; returns non-nil when
+a file was removed."
+  (let [file (port-file-path dir)]
+    (when (and file (integerp port) (eql port (port-file-port dir)))
+      (condition-case nil
+          (progn (delete-file file) t)
+        (error nil)))))
+
+;; ============================================================================
 ;; CRUD Operations
 ;; ============================================================================
 
@@ -188,6 +227,8 @@ Returns the removed plist or nil."
   (let [session (gethash name hive-mcp-cider-sessions--registry)]
     (remhash name hive-mcp-cider-sessions--registry)
     (release-port (plist-get session :port) name)
+    (when (plist-get session :owned?)
+      (remove-port-file (plist-get session :project-dir) (plist-get session :port)))
     session))
 
 (defn lookup [name]

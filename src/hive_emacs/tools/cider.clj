@@ -31,7 +31,8 @@
             [hive-emacs.cider.heap :as heap]
             [hive-emacs.cider.heap-cap :as heap-cap]
             [hive-emacs.cider.direct-eval :as direct-eval]
-            [hive-emacs.cider.admission :as admission]))
+            [hive-emacs.cider.admission :as admission]
+            [hive-emacs.cider.kill-fallback :as kill-fallback]))
 ;; Copyright (C) 2026 Pedro Gomes Branquinho (BuddhiLW) <pedrogbranquinho@gmail.com>
 ;;
 ;; SPDX-License-Identifier: MIT
@@ -965,8 +966,17 @@
     (result->mcp
      (try-result :cider/kill-session-failed
                  (fn []
-                   (elisp->result
-                     (el/require-and-call 'hive-mcp-cider 'hive-mcp-cider-kill-session session_name)))))))
+                   (let [r (elisp->result
+                             (el/require-and-call 'hive-mcp-cider 'hive-mcp-cider-kill-session session_name))]
+                     ;; Emacs not answering is not the session's death: fall back
+                     ;; to the one pid that provably is this session's JVM.
+                     (if (and (result/err? r) (kill-fallback/emacs-unreachable? r))
+                       (let [fb (kill-fallback/kill! session_name)]
+                         (if (result/ok? fb)
+                           fb
+                           (update r :message str
+                                   "\nPid fallback refused: " (:message fb))))
+                       r)))))))
 
 (defn handle-kill-all
   "Kill all CIDER sessions."
