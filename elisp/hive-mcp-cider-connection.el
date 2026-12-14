@@ -203,10 +203,13 @@
   (when on-settled
     (funcall on-settled props)))
 
+(defvar flycheck-global-modes)
+
 (defun hive-mcp-cider-connection--connect-clj-no-prompt (port &optional project-dir)
-  "Connect CIDER CLJ to PORT without ever prompting.\nCIDER's y-or-n-p blocks forever in non-interactive (emacsclient) contexts.\nDead REPL buffers are never reused: with CIDER's `prompt' default and more\nthan one dead buffer, the stubbed y-or-n-p accepts reuse and CIDER then opens a\ncompleting-read that freezes Emacs from a timer. A spawn is a new session, so\nit always gets a new buffer.\nPROJECT-DIR (optional) is passed to cider-connect-clj so the resulting\nREPL buffer is labeled with the target project. Without it, CIDER infers\nthe project from the calling buffer's default-directory, which defaults\nto whatever Emacs buffer happens to be current when the timer fires —\ntypically wrong when the spawn was triggered by an MCP tool call."
+  "Connect CIDER CLJ to PORT without ever prompting.\nCIDER's y-or-n-p blocks forever in non-interactive (emacsclient) contexts.\nDead REPL buffers are never reused: with CIDER's `prompt' default and more\nthan one dead buffer, the stubbed y-or-n-p accepts reuse and CIDER then opens a\ncompleting-read that freezes Emacs from a timer. A spawn is a new session, so\nit always gets a new buffer.\nPROJECT-DIR (optional) is passed to cider-connect-clj so the resulting\nREPL buffer is labeled with the target project. Without it, CIDER infers\nthe project from the calling buffer's default-directory, which defaults\nto whatever Emacs buffer happens to be current when the timer fires,\ntypically wrong when the spawn was triggered by an MCP tool call.\nflycheck is optional and runs from the REPL buffer's mode hooks; one that\nerrors there (void flycheck-annotate--overlays-owner) aborts the whole connect.\nNo syntax checker belongs in an nREPL buffer, so `flycheck-global-modes' is nil\nwhile connecting."
   (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _)
     t))) (let* ((cider-reuse-dead-repls nil)
+        (flycheck-global-modes nil)
         (args (list :host "localhost" :port port)))
     (cider-connect-clj (if project-dir (append args (list :project-dir project-dir)) args)))))
 

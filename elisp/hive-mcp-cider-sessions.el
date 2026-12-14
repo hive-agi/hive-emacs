@@ -128,6 +128,41 @@
   t)
   (error nil))))))
 
+(defun hive-mcp-cider-sessions-port-file-path (dir)
+  "Path of DIR's .nrepl-port, or nil when DIR is not a non-empty string. Pure."
+  (when (and (stringp dir) (not (string= dir "")))
+    (expand-file-name ".nrepl-port" dir)))
+
+(defun hive-mcp-cider-sessions-port-file-port (dir)
+  "The port DIR's .nrepl-port names, or nil when it is absent or unreadable."
+  (let* ((file (hive-mcp-cider-sessions-port-file-path dir)))
+    (when (and file (file-readable-p file))
+    (let* ((n (string-to-number (with-temp-buffer
+    (insert-file-contents file)
+    (string-trim (buffer-string))))))
+    (when (> n 0)
+    n)))))
+
+(defun hive-mcp-cider-sessions-write-port-file (dir port)
+  "Write PORT to DIR's .nrepl-port. A spawn owns the file of its own project\ndir, so an agent reading it is pointed at this session. Never signals; returns\nnon-nil when the file was written."
+  (let* ((file (hive-mcp-cider-sessions-port-file-path dir)))
+    (when (and file (integerp port) (file-directory-p dir))
+    (condition-case nil
+    (progn
+  (with-temp-file file (insert (number-to-string port)))
+  t)
+  (error nil)))))
+
+(defun hive-mcp-cider-sessions-remove-port-file (dir port)
+  "Delete DIR's .nrepl-port when it names PORT. A file naming another port\nbelongs to another REPL and is left alone. Never signals; returns non-nil when\na file was removed."
+  (let* ((file (hive-mcp-cider-sessions-port-file-path dir)))
+    (when (and file (integerp port) (eql port (hive-mcp-cider-sessions-port-file-port dir)))
+    (condition-case nil
+    (progn
+  (delete-file file)
+  t)
+  (error nil)))))
+
 (defun hive-mcp-cider-sessions-registry-has-name-p (name)
   "Return non-nil when NAME is present, including when its stored value is nil."
   (let* ((missing (make-symbol "missing-session")))
@@ -147,6 +182,8 @@
   (let* ((session (gethash name hive-mcp-cider-sessions--registry)))
     (remhash name hive-mcp-cider-sessions--registry)
     (hive-mcp-cider-sessions-release-port (plist-get session :port) name)
+    (when (plist-get session :owned?)
+    (hive-mcp-cider-sessions-remove-port-file (plist-get session :project-dir) (plist-get session :port)))
     session))
 
 (defun hive-mcp-cider-sessions-lookup (name)
