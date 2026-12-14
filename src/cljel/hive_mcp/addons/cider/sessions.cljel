@@ -298,6 +298,42 @@ its project for scoped reuse; :reason carries why a failed session failed."
              hive-mcp-cider-sessions--registry)
     (vconcat sessions)))
 
+(defn session-liveness [session port-live-fn]
+  "Liveness of SESSION, a `list-all' row, as \"ok\", \"dead\" or \"pending\".
+Read from the nREPL itself, never from a REPL buffer or its mode hooks, so no
+optional mode (flycheck, ...) can make the answer an error. A session still
+starting or connecting is \"pending\". Otherwise it is \"ok\" when the nREPL
+process this registry spawned is alive or PORT-LIVE-FN (PORT) holds, \"dead\"
+when neither does. PORT-LIVE-FN errors count as not live."
+  (let [status (plist-get session :status)
+        port (plist-get session :port)
+        proc (plist-get (gethash (plist-get session :name)
+                                 hive-mcp-cider-sessions--registry)
+                        :process)]
+    (elisp-cond
+     ((member status '("starting" "connecting")) "pending")
+     ((and (processp proc) (process-live-p proc)) "ok")
+     ((and (integerp port)
+           (ignore-errors (funcall port-live-fn port)))
+      "ok")
+     (t "dead"))))
+
+(defn annotate-liveness [sessions port-live-fn]
+  "SESSIONS (the vector `list-all' returns) with :liveness added to every row.
+A row whose settled status is error, stale or timeout and whose nREPL is gone
+reports :status \"dead\" (its failure text stays in :reason) so it is told
+apart from a live session and can be reaped. A live row keeps its status."
+  (vconcat
+   (mapcar (lambda (session)
+             (let [liveness (session-liveness session port-live-fn)
+                   row (plist-put (copy-sequence session) :liveness liveness)]
+               (if (and (equal liveness "dead")
+                        (member (plist-get session :status)
+                                '("error" "stale" "timeout")))
+                   (plist-put row :status "dead")
+                 row)))
+           sessions)))
+
 (defn find-by-status [status]
   "Find first session name with STATUS (symbol). Returns name string or nil."
   (let [result nil]

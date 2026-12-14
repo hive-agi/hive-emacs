@@ -70,7 +70,8 @@
 (defun hive-mcp-cider-list-sessions ()
   "List CIDER sessions, reconciled against real REPL liveness first.\nSessions claiming 'connected whose CIDER buffer is dead are reaped to 'stale\nbefore the projection is built, so a dead session is never reported connected.\nReturns the vector `hive-mcp-cider-sessions-list-all' produces."
   (ignore-errors (hive-mcp-cider-connection-reconcile-sessions))
-  (hive-mcp-cider-sessions-list-all))
+  (hive-mcp-cider-sessions-annotate-liveness (hive-mcp-cider-sessions-list-all) (lambda (port)
+    (and (fboundp 'hive-mcp-cider-nrepl-port-open-p) (hive-mcp-cider-nrepl-port-open-p port)))))
 
 (defun hive-mcp-cider-spawn-session-from-plist (params)
   "Spawn a CIDER session; owner-id identifies the caller for admission hints."

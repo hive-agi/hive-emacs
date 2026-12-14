@@ -234,6 +234,24 @@
     (push (list :name name :port (plist-get props :port) :repl-type (hive-mcp-cider-sessions-enum-label rtype "clj") :status (hive-mcp-cider-sessions-enum-label status "unknown") :reason (plist-get props :reason) :agent-id (plist-get props :agent-id) :owner-id (plist-get props :owner-id) :owned? (if (plist-get props :owned?) t :json-false) :project-dir (plist-get props :project-dir) :cider-buffer (plist-get props :cider-buffer)) sessions)))) hive-mcp-cider-sessions--registry)
     (vconcat sessions)))
 
+(defun hive-mcp-cider-sessions-session-liveness (session port-live-fn)
+  "Liveness of SESSION, a `list-all' row, as \"ok\", \"dead\" or \"pending\".\nRead from the nREPL itself, never from a REPL buffer or its mode hooks, so no\noptional mode (flycheck, ...) can make the answer an error. A session still\nstarting or connecting is \"pending\". Otherwise it is \"ok\" when the nREPL\nprocess this registry spawned is alive or PORT-LIVE-FN (PORT) holds, \"dead\"\nwhen neither does. PORT-LIVE-FN errors count as not live."
+  (let* ((status (plist-get session :status))
+        (port (plist-get session :port))
+        (proc (plist-get (gethash (plist-get session :name) hive-mcp-cider-sessions--registry) :process)))
+    (cond
+  ((member status '("starting" "connecting")) "pending")
+  ((and (processp proc) (process-live-p proc)) "ok")
+  ((and (integerp port) (ignore-errors (funcall port-live-fn port))) "ok")
+  (t "dead"))))
+
+(defun hive-mcp-cider-sessions-annotate-liveness (sessions port-live-fn)
+  "SESSIONS (the vector `list-all' returns) with :liveness added to every row.\nA row whose settled status is error, stale or timeout and whose nREPL is gone\nreports :status \"dead\" (its failure text stays in :reason) so it is told\napart from a live session and can be reaped. A live row keeps its status."
+  (vconcat (mapcar (lambda (session)
+    (let* ((liveness (hive-mcp-cider-sessions-session-liveness session port-live-fn))
+        (row (plist-put (copy-sequence session) :liveness liveness)))
+    (if (and (equal liveness "dead") (member (plist-get session :status) '("error" "stale" "timeout"))) (plist-put row :status "dead") row))) sessions)))
+
 (defun hive-mcp-cider-sessions-find-by-status (status)
   "Find first session name with STATUS (symbol). Returns name string or nil."
   (let* ((result nil))
