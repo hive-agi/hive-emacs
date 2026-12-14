@@ -4,8 +4,9 @@
    DIP-in-tests: the ONLY host effect is the elisp-eval boundary, injected via
    cider/*eval-fn*. The stub records every elisp form and answers canned
    responses per call — no Emacs, no hive-mcp, no nREPL."
-  (:require [clojure.string :as str]
-            [clojure.test :refer [deftest is]]
+  (:require [clojure.edn]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
             [hive-emacs.tools.cider :as cider]
             [hive-emacs.cider.spawn :as spawn]
             [clojure.data.json :as json]
@@ -73,6 +74,34 @@
         (is (str/includes? form "my/lib"))
         (is (str/includes? form ":local/root"))
         (is (not (str/includes? form "\"local/root\" :")))))))
+
+(deftest extra-deps-override-reaches-the-launch-aliases
+  ;; A JSON object renders as EDN (symbol keys under :deps), and its :deps are
+  ;; also pinned as :override-deps of the launch aliases, so a coordinate the
+  ;; project or one of its aliases pins is replaced.
+  (let [json-deps {"deps" {"my/lib" {"local/root" "../lib"}}}
+        [base layer :as strs] (cider/extra-deps-param json-deps ["dev" ":test"])]
+    (is (= 2 (count strs)))
+    (is (= {:deps {'my/lib {:local/root "../lib"}}} (clojure.edn/read-string base)))
+    (is (= {:aliases {:dev  {:override-deps {'my/lib {:local/root "../lib"}}}
+                      :test {:override-deps {'my/lib {:local/root "../lib"}}}}}
+           (clojure.edn/read-string layer))))
+  (testing "no aliases selected, no layer"
+    (is (= ["{:deps {my/lib {:local/root \"../lib\"}}}"]
+           (cider/extra-deps-param ["{:deps {my/lib {:local/root \"../lib\"}}}"] nil))))
+  (testing "EDN without :deps, or nothing at all, adds no layer"
+    (is (= ["{:aliases {:x {}}}"] (cider/extra-deps-param ["{:aliases {:x {}}}"] ["dev"])))
+    (is (nil? (cider/extra-deps-param nil ["dev"])))))
+
+(deftest spawn-extra-deps-override-reaches-the-plist
+  (let [{:keys [calls eval-fn]} (ok-stub)]
+    (binding [cider/*eval-fn* eval-fn
+              spawn-dir/*directory?* #{"/p"}]
+      (cider/handle-spawn {:name "ov" :project_dir "/p" :aliases ["test"]
+                           :extra_deps {"deps" {"my/lib" {"local/root" "../lib"}}}})
+      (let [form (first @calls)]
+        (is (str/includes? form ":override-deps"))
+        (is (str/includes? form ":test"))))))
 
 (deftest cider-session-name-aliases
   (let [{:keys [calls eval-fn]} (ok-stub)]

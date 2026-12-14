@@ -9,6 +9,7 @@
    spawn accepts the full CLI surface: extra_args, aliases, extra_deps,
    middleware — see hive-mcp-cider-nrepl-build-command."
   (:require [clojure.data.json :as json]
+            [clojure.edn :as edn]
             [clojure.string :as str]
             [hive-dsl.result :as result]
             [hive-emacs.client :as ec]
@@ -702,7 +703,7 @@
               :items {:type "string"}
               :description "spawn only: bare CLI alias names selecting the -M flag for this spawn (e.g. [\"test\"] -> -M:test). Overrides the daemon-wide launch-aliases defcustom."}
    "extra_deps" {:anyOf [{:type "object"} {:type "array" :items {:type "string"}}]
-                 :description "spawn only: deps map or array of EDN map strings deep-merged into the built-in -Sdeps after local.deps.edn. Pass the file's CONTENTS, not a shell form."}
+                 :description "spawn only: deps map (JSON object) or array of EDN map strings, e.g. [\"{:deps {io.github.org/lib {:local/root \\\"../lib\\\"}}}\"], deep-merged into the built-in -Sdeps after local.deps.edn. Pass the file's CONTENTS, not a shell form. An entry for a library the project's :deps or a launch alias already pins REPLACES that coordinate (the entry's :deps are also set as :override-deps of the launch aliases)."}
    "middleware" {:type "array"
                  :items {:type "string"}
                  :description "spawn only: nREPL middleware symbol strings appended to the built-in list (e.g. [\"refactor-nrepl.middleware/wrap-refactor\"])."}})
@@ -803,22 +804,49 @@
          kept (vec (remove str/blank? entries))]
      (when (seq kept) kept))))
 
+(defn- deps-map->edn
+  "A JSON deps map as EDN data: keys under :deps become symbols, every other
+   key a keyword."
+  [m parent]
+  (into {}
+        (map (fn [[k value]]
+               (let [key (if (= parent :deps)
+                           (symbol (str/replace (str k) #"^:" ""))
+                           (keyword (str/replace (str k) #"^:" "")))]
+                 [key (if (map? value) (deps-map->edn value key) value)])))
+        m))
+
+(defn- override-layer
+  "An EDN string pinning the :deps of the deps map EDN-STR as :override-deps
+   of every alias in ALIASES, or nil. The project's own :deps are replaced by
+   -Sdeps :deps, but an alias that pins the same library in :extra-deps wins
+   over both; :override-deps of the selected aliases is the one place that
+   beats it. nil when EDN-STR has no :deps, is not EDN, or no alias is
+   selected."
+  [edn-str aliases]
+  (let [deps (try (:deps (edn/read-string edn-str)) (catch Exception _ nil))]
+    (when (and (map? deps) (seq deps) (seq aliases))
+      (binding [*print-namespace-maps* false]
+        (pr-str {:aliases (into {}
+                                (map (fn [a] [(keyword (str/replace (str a) #"^:" ""))
+                                              {:override-deps deps}]))
+                                aliases)})))))
+
 (defn extra-deps-param
-  "Convert a JSON deps map to one EDN string; preserve existing EDN strings."
-  [v]
-  (if (map? v)
-    [(binding [*print-namespace-maps* false]
-       (pr-str
-        (letfn [(edn-map [m parent]
-                  (into {}
-                        (map (fn [[k value]]
-                               (let [key (if (= parent :deps)
-                                           (symbol (str/replace (str k) #"^:" ""))
-                                           (keyword (str/replace (str k) #"^:" "")))]
-                                 [key (if (map? value) (edn-map value key) value)])))
-                        m))]
-          (edn-map v nil))))]
-    (spawn-list-param v)))
+  "The EDN strings handed to the launch as extra deps: a JSON deps map is
+   converted to one EDN string, existing EDN strings are kept. With ALIASES
+   (the launch aliases), each entry that names :deps is followed by a layer
+   making those coordinates :override-deps of the aliases, so an extra_deps
+   entry replaces a coordinate the project's alias pins too."
+  ([v] (extra-deps-param v nil))
+  ([v aliases]
+   (let [base (if (map? v)
+                [(binding [*print-namespace-maps* false]
+                   (pr-str (deps-map->edn v nil)))]
+                (spawn-list-param v))
+         layers (keep #(override-layer % aliases) base)]
+     (when (seq base)
+       (vec (concat base layers))))))
 
 (def ^:private spawn-timeout-hint
   (str "\nEmacs did not answer in time; it may be busy in a synchronous call."
@@ -877,7 +905,7 @@
                      :owner-id   owner
                      :extra-args (:ok heap-args)
                      :aliases    launch-aliases
-                     :extra-deps (extra-deps-param extra_deps)
+                     :extra-deps (extra-deps-param extra_deps launch-aliases)
                      :middleware (spawn-list-param middleware)})
             ack {:name name :port port :repl-type (or repl_type "clj")
                  :project-dir project_dir}]
