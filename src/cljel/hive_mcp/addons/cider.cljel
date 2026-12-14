@@ -144,6 +144,9 @@ failed attempt's registry entry."
           (hive-mcp-cider-sessions-update-props name
             :port the-port :process process :buffer (format "*nREPL-%s*" name)
             :agent-id agent-id :owner-id owner-id :timer timer)
+          ;; The spawn owns its worktree's .nrepl-port: an agent reading it is
+          ;; pointed at this session, and kill/unregister removes it again.
+          (when dir (hive-mcp-cider-sessions-write-port-file dir the-port))
           (hive-mcp-cider-connection-watch-spawn-process
            name process
            (when (< attempt hive-mcp-cider-connection-spawn-port-retries)
