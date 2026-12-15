@@ -86,7 +86,11 @@ Sessions claiming 'connected whose CIDER buffer is dead are reaped to 'stale
 before the projection is built, so a dead session is never reported connected.
 Returns the vector `hive-mcp-cider-sessions-list-all' produces."
   (ignore-errors (hive-mcp-cider-connection-reconcile-sessions))
-  (hive-mcp-cider-sessions-list-all))
+  (hive-mcp-cider-sessions-annotate-liveness
+    (hive-mcp-cider-sessions-list-all)
+    (lambda (port)
+      (and (fboundp 'hive-mcp-cider-nrepl-port-open-p)
+           (hive-mcp-cider-nrepl-port-open-p port)))))
 
 (defn spawn-session-from-plist [params]
   "Spawn a CIDER session; owner-id identifies the caller for admission hints."
