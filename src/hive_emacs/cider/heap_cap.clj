@@ -56,12 +56,56 @@
                       (some #(and (string? %) (.startsWith ^String % "-J-Xmx")) args))]
       (not-empty (cond-> args (not capped?) (conj default-heap))))))
 
+(defn- size-bytes
+  "Bytes of a JVM size, `2g` `512m` `4096k` `1073741824`; nil when unreadable."
+  [s]
+  (when (and (string? s) (seq s))
+    (let [unit   (Character/toLowerCase (.charAt ^String s (dec (count s))))
+          mult   (case unit
+                   \k 1024
+                   \m (* 1024 1024)
+                   \g (* 1024 1024 1024)
+                   \t (* 1024 1024 1024 1024)
+                   nil)
+          digits (if mult (subs s 0 (dec (count s))) s)]
+      (when-let [n (parse-long digits)] (* n (or mult 1))))))
+
+(defn- last-opt-value
+  "The value after PREFIX of the last of OPTS that starts with it, or nil."
+  [prefix opts]
+  (some-> (last (filter #(and (string? %) (.startsWith ^String % prefix)) opts))
+          (subs (count prefix))))
+
+(defn soft-max-clamp
+  "ARGS (a spawn's extra args, in -J form) plus a -J-XX:SoftMaxHeapSize equal
+   to the effective -Xmx when the launch would otherwise ask for a soft max
+   above it, which the JVM refuses to start with. The case it fixes: the
+   default :dev + :test composition of hive-mcp, where :dev carries -Xmx6g
+   -XX:SoftMaxHeapSize=4g and :test -Xmx2g, so the last -Xmx is 2g. The
+   clojure CLI places -J opts after the aliases' :jvm-opts, so the clamp wins
+   and the alias's heap cap stands. ARGS unchanged otherwise. Pure."
+  [deps aliases args]
+  (let [defs       (when (map? deps) (:aliases deps))
+        alias-opts (mapcat #(:jvm-opts (get defs (keyword %))) aliases)
+        cli-opts   (keep #(when (and (string? %) (.startsWith ^String % "-J")) (subs % 2)) args)
+        opts       (concat alias-opts cli-opts)
+        xmx        (last-opt-value "-Xmx" opts)
+        xb         (size-bytes xmx)
+        sb         (size-bytes (last-opt-value "-XX:SoftMaxHeapSize=" opts))]
+    (if (and xb sb (> sb xb))
+      (conj (vec args) (str "-J-XX:SoftMaxHeapSize=" xmx))
+      args)))
+
 (defn for-project
   "EXTRA-ARGS with a heap ceiling for a spawn of REPL-TYPE in DIR launched
    with ALIASES: `with-heap-cap`, where an alias cap is read from DIR's
-   deps.edn. An unreadable deps.edn counts as no alias cap."
+   deps.edn, then `soft-max-clamp` for a JVM launch. An unreadable deps.edn
+   counts as no alias cap."
   [dir repl-type extra-args aliases]
-  (let [deps (result/rescue nil
-               (some->> (alias-compose/*read-deps-fn* dir)
-                        (edn/read-string {:default (fn [_ v] v)})))]
-    (with-heap-cap repl-type extra-args (alias-capped? deps aliases))))
+  (let [deps   (result/rescue nil
+                 (some->> (alias-compose/*read-deps-fn* dir)
+                          (edn/read-string {:default (fn [_ v] v)})))
+        capped (with-heap-cap repl-type extra-args (alias-capped? deps aliases))]
+    (if (contains? jvm-repl-types (or repl-type "clj"))
+      (soft-max-clamp deps aliases capped)
+      capped)))
