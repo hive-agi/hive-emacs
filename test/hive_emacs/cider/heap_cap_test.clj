@@ -10,6 +10,31 @@
 ;;
 ;; SPDX-License-Identifier: MIT
 
+(def ^:private hive-mcp-deps
+  "The shape of hive-mcp's deps.edn that broke the default spawn."
+  {:aliases {:dev  {:jvm-opts ["-Xmx6g" "-Xms2g" "-XX:SoftMaxHeapSize=4g"]}
+             :test {:jvm-opts ["-Xmx2g" "-Dhive.test=true"]}
+             :nrepl {:extra-deps {}}}})
+
+(deftest soft-max-clamp-keeps-the-jvm-launchable
+  (testing ":dev then :test leaves -Xmx2g under a 4g soft max: clamp to the Xmx"
+    (is (= ["-J-XX:SoftMaxHeapSize=2g"]
+           (heap-cap/soft-max-clamp hive-mcp-deps ["dev" "test" "nrepl"] nil)))
+    (is (= ["-Srepro" "-J-XX:SoftMaxHeapSize=2g"]
+           (heap-cap/soft-max-clamp hive-mcp-deps ["dev" "test"] ["-Srepro"]))))
+  (testing ":dev alone is consistent: nothing added"
+    (is (nil? (heap-cap/soft-max-clamp hive-mcp-deps ["dev"] nil))))
+  (testing "a caller's -J-Xmx is the effective cap"
+    (is (= ["-J-Xmx3g" "-J-XX:SoftMaxHeapSize=3g"]
+           (heap-cap/soft-max-clamp hive-mcp-deps ["dev"] ["-J-Xmx3g"])))
+    (is (= ["-J-Xmx8g"] (heap-cap/soft-max-clamp hive-mcp-deps ["dev" "test"] ["-J-Xmx8g"]))))
+  (testing "units compare as bytes"
+    (is (nil? (heap-cap/soft-max-clamp {:aliases {:a {:jvm-opts ["-Xmx4096m" "-XX:SoftMaxHeapSize=4g"]}}}
+                                       ["a"] nil))))
+  (testing "no soft max, unreadable deps: unchanged"
+    (is (= ["-J-Xmx2g"] (heap-cap/soft-max-clamp nil ["dev"] ["-J-Xmx2g"])))
+    (is (nil? (heap-cap/soft-max-clamp {:aliases {:a {:jvm-opts ["-Xmx1g"]}}} ["a"] nil)))))
+
 (deftest with-heap-cap-names-a-ceiling
   (testing "no cap anywhere: the default is appended"
     (is (= [heap-cap/default-heap] (heap-cap/with-heap-cap nil nil false)))
