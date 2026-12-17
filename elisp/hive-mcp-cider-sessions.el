@@ -128,6 +128,41 @@
   t)
   (error nil))))))
 
+(defun hive-mcp-cider-sessions-port-file-path (dir)
+  "Path of DIR's .nrepl-port, or nil when DIR is not a non-empty string. Pure."
+  (when (and (stringp dir) (not (string= dir "")))
+    (expand-file-name ".nrepl-port" dir)))
+
+(defun hive-mcp-cider-sessions-port-file-port (dir)
+  "The port DIR's .nrepl-port names, or nil when it is absent or unreadable."
+  (let* ((file (hive-mcp-cider-sessions-port-file-path dir)))
+    (when (and file (file-readable-p file))
+    (let* ((n (string-to-number (with-temp-buffer
+    (insert-file-contents file)
+    (string-trim (buffer-string))))))
+    (when (> n 0)
+    n)))))
+
+(defun hive-mcp-cider-sessions-write-port-file (dir port)
+  "Write PORT to DIR's .nrepl-port. A spawn owns the file of its own project\ndir, so an agent reading it is pointed at this session. Never signals; returns\nnon-nil when the file was written."
+  (let* ((file (hive-mcp-cider-sessions-port-file-path dir)))
+    (when (and file (integerp port) (file-directory-p dir))
+    (condition-case nil
+    (progn
+  (with-temp-file file (insert (number-to-string port)))
+  t)
+  (error nil)))))
+
+(defun hive-mcp-cider-sessions-remove-port-file (dir port)
+  "Delete DIR's .nrepl-port when it names PORT. A file naming another port\nbelongs to another REPL and is left alone. Never signals; returns non-nil when\na file was removed."
+  (let* ((file (hive-mcp-cider-sessions-port-file-path dir)))
+    (when (and file (integerp port) (eql port (hive-mcp-cider-sessions-port-file-port dir)))
+    (condition-case nil
+    (progn
+  (delete-file file)
+  t)
+  (error nil)))))
+
 (defun hive-mcp-cider-sessions-registry-has-name-p (name)
   "Return non-nil when NAME is present, including when its stored value is nil."
   (let* ((missing (make-symbol "missing-session")))
@@ -147,6 +182,8 @@
   (let* ((session (gethash name hive-mcp-cider-sessions--registry)))
     (remhash name hive-mcp-cider-sessions--registry)
     (hive-mcp-cider-sessions-release-port (plist-get session :port) name)
+    (when (plist-get session :owned?)
+    (hive-mcp-cider-sessions-remove-port-file (plist-get session :project-dir) (plist-get session :port)))
     session))
 
 (defun hive-mcp-cider-sessions-lookup (name)
@@ -196,6 +233,24 @@
         (rtype (plist-get props :repl-type)))
     (push (list :name name :port (plist-get props :port) :repl-type (hive-mcp-cider-sessions-enum-label rtype "clj") :status (hive-mcp-cider-sessions-enum-label status "unknown") :reason (plist-get props :reason) :agent-id (plist-get props :agent-id) :owner-id (plist-get props :owner-id) :owned? (if (plist-get props :owned?) t :json-false) :project-dir (plist-get props :project-dir) :cider-buffer (plist-get props :cider-buffer)) sessions)))) hive-mcp-cider-sessions--registry)
     (vconcat sessions)))
+
+(defun hive-mcp-cider-sessions-session-liveness (session port-live-fn)
+  "Liveness of SESSION, a `list-all' row, as \"ok\", \"dead\" or \"pending\".\nRead from the nREPL itself, never from a REPL buffer or its mode hooks, so no\noptional mode (flycheck, ...) can make the answer an error. A session still\nstarting or connecting is \"pending\". Otherwise it is \"ok\" when the nREPL\nprocess this registry spawned is alive or PORT-LIVE-FN (PORT) holds, \"dead\"\nwhen neither does. PORT-LIVE-FN errors count as not live."
+  (let* ((status (plist-get session :status))
+        (port (plist-get session :port))
+        (proc (plist-get (gethash (plist-get session :name) hive-mcp-cider-sessions--registry) :process)))
+    (cond
+  ((member status '("starting" "connecting")) "pending")
+  ((and (processp proc) (process-live-p proc)) "ok")
+  ((and (integerp port) (ignore-errors (funcall port-live-fn port))) "ok")
+  (t "dead"))))
+
+(defun hive-mcp-cider-sessions-annotate-liveness (sessions port-live-fn)
+  "SESSIONS (the vector `list-all' returns) with :liveness added to every row.\nA row whose settled status is error, stale or timeout and whose nREPL is gone\nreports :status \"dead\" (its failure text stays in :reason) so it is told\napart from a live session and can be reaped. A live row keeps its status."
+  (vconcat (mapcar (lambda (session)
+    (let* ((liveness (hive-mcp-cider-sessions-session-liveness session port-live-fn))
+        (row (plist-put (copy-sequence session) :liveness liveness)))
+    (if (and (equal liveness "dead") (member (plist-get session :status) '("error" "stale" "timeout"))) (plist-put row :status "dead") row))) sessions)))
 
 (defun hive-mcp-cider-sessions-find-by-status (status)
   "Find first session name with STATUS (symbol). Returns name string or nil."

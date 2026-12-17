@@ -86,7 +86,11 @@ Sessions claiming 'connected whose CIDER buffer is dead are reaped to 'stale
 before the projection is built, so a dead session is never reported connected.
 Returns the vector `hive-mcp-cider-sessions-list-all' produces."
   (ignore-errors (hive-mcp-cider-connection-reconcile-sessions))
-  (hive-mcp-cider-sessions-list-all))
+  (hive-mcp-cider-sessions-annotate-liveness
+    (hive-mcp-cider-sessions-list-all)
+    (lambda (port)
+      (and (fboundp 'hive-mcp-cider-nrepl-port-open-p)
+           (hive-mcp-cider-nrepl-port-open-p port)))))
 
 (defn spawn-session-from-plist [params]
   "Spawn a CIDER session; owner-id identifies the caller for admission hints."
@@ -144,6 +148,9 @@ failed attempt's registry entry."
           (hive-mcp-cider-sessions-update-props name
             :port the-port :process process :buffer (format "*nREPL-%s*" name)
             :agent-id agent-id :owner-id owner-id :timer timer)
+          ;; The spawn owns its worktree's .nrepl-port: an agent reading it is
+          ;; pointed at this session, and kill/unregister removes it again.
+          (when dir (hive-mcp-cider-sessions-write-port-file dir the-port))
           (hive-mcp-cider-connection-watch-spawn-process
            name process
            (when (< attempt hive-mcp-cider-connection-spawn-port-retries)

@@ -70,7 +70,8 @@
 (defun hive-mcp-cider-list-sessions ()
   "List CIDER sessions, reconciled against real REPL liveness first.\nSessions claiming 'connected whose CIDER buffer is dead are reaped to 'stale\nbefore the projection is built, so a dead session is never reported connected.\nReturns the vector `hive-mcp-cider-sessions-list-all' produces."
   (ignore-errors (hive-mcp-cider-connection-reconcile-sessions))
-  (hive-mcp-cider-sessions-list-all))
+  (hive-mcp-cider-sessions-annotate-liveness (hive-mcp-cider-sessions-list-all) (lambda (port)
+    (and (fboundp 'hive-mcp-cider-nrepl-port-open-p) (hive-mcp-cider-nrepl-port-open-p port)))))
 
 (defun hive-mcp-cider-spawn-session-from-plist (params)
   "Spawn a CIDER session; owner-id identifies the caller for admission hints."
@@ -105,6 +106,8 @@
         (process (hive-mcp-cider-nrepl-launch-process name the-port rtype dir extra-args aliases extra-deps middleware))
         (timer (hive-mcp-cider-connection-arm-connect-timer name hive-mcp-cider-connection-spawn-initial-delay)))
     (hive-mcp-cider-sessions-update-props name :port the-port :process process :buffer (format "*nREPL-%s*" name) :agent-id agent-id :owner-id owner-id :timer timer)
+    (when dir
+    (hive-mcp-cider-sessions-write-port-file dir the-port))
     (hive-mcp-cider-connection-watch-spawn-process name process (when (< attempt hive-mcp-cider-connection-spawn-port-retries)
     (lambda ()
     (hive-mcp-cider--spawn-attempt (+ attempt 1) name repl-type nil dir agent-id extra-args aliases extra-deps middleware owner-id))))

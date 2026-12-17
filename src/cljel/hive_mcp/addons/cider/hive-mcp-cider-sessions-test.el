@@ -73,6 +73,42 @@
 
 (ert-deftest hive-mcp-cider-sessions-test-stale-p nil "Only a 'connected claim contradicted by a dead REPL counts as stale." (should (hive-mcp-cider-sessions-stale-p 'connected nil)) (should-not (hive-mcp-cider-sessions-stale-p 'connected t)) (should-not (hive-mcp-cider-sessions-stale-p 'starting nil)) (should-not (hive-mcp-cider-sessions-stale-p 'stale nil)))
 
+(ert-deftest hive-mcp-cider-sessions-test-liveness-reads-the-port-not-buffers nil "Liveness comes from the nREPL port: a live port is ok whatever the failure\ntext, an unreachable one is dead, a booting session is pending." (hive-mcp-cider-sessions-clear-all) (unwind-protect
+    (progn
+  (hive-mcp-cider-sessions-register "live" (list :status 'connected :port 7920))
+  (hive-mcp-cider-sessions-register "flaky" (list :status 'error :port 7921 :reason "Symbol's value as variable is void: flycheck-annotate--overlays-owner"))
+  (hive-mcp-cider-sessions-register "boot" (list :status 'starting :port 7922))
+  (let* ((rows (hive-mcp-cider-sessions-annotate-liveness (hive-mcp-cider-sessions-list-all) (lambda (port)
+    (memq port '(7920 7921)))))
+        (by-name (lambda (n)
+    (seq-find (lambda (r)
+    (equal n (plist-get r :name))) rows))))
+    (should (equal "ok" (plist-get (funcall by-name "live") :liveness)))
+    (should (equal "connected" (plist-get (funcall by-name "live") :status)))
+    (should (equal "ok" (plist-get (funcall by-name "flaky") :liveness)))
+    (should (equal "pending" (plist-get (funcall by-name "boot") :liveness)))
+    (should (equal "starting" (plist-get (funcall by-name "boot") :status)))))
+  (hive-mcp-cider-sessions-clear-all)))
+
+(ert-deftest hive-mcp-cider-sessions-test-dead-entries-report-dead nil "An error, stale or timeout entry with no nREPL is :dead, keeps its reason,\nand a throwing or absent probe counts as dead rather than as an error." (hive-mcp-cider-sessions-clear-all) (unwind-protect
+    (progn
+  (hive-mcp-cider-sessions-register "e" (list :status 'error :port 7930 :reason "This is not a REPL or SERVER buffer"))
+  (hive-mcp-cider-sessions-register "s" (list :status 'stale :port 7931))
+  (hive-mcp-cider-sessions-register "t" (list :status 'timeout))
+  (hive-mcp-cider-sessions-register "ok" (list :status 'connected :port 7932))
+  (let* ((rows (hive-mcp-cider-sessions-annotate-liveness (hive-mcp-cider-sessions-list-all) (lambda (port)
+    (if (equal port 7932) t (error "probe boom")))))
+        (by-name (lambda (n)
+    (seq-find (lambda (r)
+    (equal n (plist-get r :name))) rows))))
+    (dolist (n '("e" "s" "t"))
+    (should (equal "dead" (plist-get (funcall by-name n) :status)))
+    (should (equal "dead" (plist-get (funcall by-name n) :liveness))))
+    (should (string-match-p "REPL or SERVER" (plist-get (funcall by-name "e") :reason)))
+    (should (equal "connected" (plist-get (funcall by-name "ok") :status)))
+    (should (vectorp rows))))
+  (hive-mcp-cider-sessions-clear-all)))
+
 (ert-deftest hive-mcp-cider-sessions-test-reconcile-demotes-only-liars nil "Reconciliation demotes dead 'connected sessions and leaves everything else." (hive-mcp-cider-sessions-clear-all) (unwind-protect
     (progn
   (hive-mcp-cider-sessions-register "live" (list :status 'connected))
