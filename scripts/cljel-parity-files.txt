@@ -21,6 +21,8 @@ hive_mcp/addons/cider/spawnwatch.cljel
 hive_mcp/addons/cider/ui.cljel
 hive_mcp/addons/claude_code.cljel
 hive_mcp/addons/cljel.cljel
+hive_mcp/addons/cljel_highlighting.cljel
+hive_mcp/addons/cljel_highlighting_test.cljel
 hive_mcp/addons/docs.cljel
 hive_mcp/addons/eca.cljel
 hive_mcp/addons/ellama.cljel

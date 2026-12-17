@@ -1,0 +1,381 @@
+(ns hive-mcp-cljel-highlighting
+  "Font-lock, imenu and indentation for ClojureElisp (.cljel) buffers.
+
+`hive-mcp-cljel-mode' is a buffer-local minor mode for clojure-mode and
+clojure-ts-mode buffers visiting a .cljel file. It:
+- highlights Elisp definers, with the defined name in
+  `font-lock-function-name-face' or `font-lock-variable-name-face';
+- highlights Elisp special forms and common macros as keywords;
+- adds an \"Emacs Lisp\" imenu group for defun, defcustom, defface,
+  defvar, define-derived-mode and the other definers;
+- indents with-current-buffer, save-excursion, with-selected-window and
+  friends like Emacs Lisp does, and leaves elisp-cond aligned like `cond'.
+
+Every change is local to the buffer and is undone when the mode is
+turned off. Load order does not matter: the mode hooks itself into
+clojure-mode and clojure-ts-mode when (and if) they load.")
+
+(require 'cl-lib)
+(require 'font-lock)
+(require 'imenu)
+
+;; Declared special for this file only; their owners define them.
+(defvar clojure-get-indent-function)
+(defvar clojure-ts-semantic-indent-rules)
+(defvar treesit-font-lock-settings)
+
+;; ============================================================================
+;; Vocabulary
+;; ============================================================================
+
+(defconst hive-mcp-cljel-highlighting-function-definers
+  '("defun" "defmacro" "defsubst" "defalias" "define-inline"
+    "define-derived-mode" "define-minor-mode" "define-globalized-minor-mode"
+    "cl-defun" "cl-defmacro" "cl-defgeneric" "cl-defmethod")
+  "Elisp definers whose name is shown in `font-lock-function-name-face'.")
+
+(defconst hive-mcp-cljel-highlighting-variable-definers
+  '("defcustom" "defvar" "defvar-local" "defconst" "defface" "defgroup")
+  "Elisp definers whose name is shown in `font-lock-variable-name-face'.")
+
+(defconst hive-mcp-cljel-highlighting-special-forms
+  '("elisp-cond" "interactive" "setq" "setq-local" "setq-default"
+    "with-current-buffer" "with-selected-window" "with-temp-buffer"
+    "save-excursion" "save-restriction" "save-match-data"
+    "save-window-excursion" "unwind-protect" "condition-case"
+    "ignore-errors" "with-eval-after-load" "catch" "throw" "progn" "prog1"
+    "dolist" "dotimes")
+  "Elisp special forms and macros highlighted as keywords in call position.")
+
+(defconst hive-mcp-cljel-highlighting-indent-specs
+  '(("with-current-buffer" . 1)
+    ("with-selected-window" . 1)
+    ("with-eval-after-load" . 1)
+    ("unwind-protect" . 1)
+    ("condition-case" . 2)
+    ("dolist" . 1)
+    ("dotimes" . 1)
+    ("with-temp-buffer" . 0)
+    ("save-excursion" . 0)
+    ("save-restriction" . 0)
+    ("save-match-data" . 0)
+    ("save-window-excursion" . 0))
+  "Block indentation of Elisp forms, as their `lisp-indent-function'.
+Each entry is (NAME . N): the first N arguments are distinguished, the
+body is indented by two. `elisp-cond' has no entry on purpose: Elisp
+`cond' has no indent spec, so its clauses align as plain arguments.")
+
+(defconst hive-mcp-cljel-highlighting--name-regexp
+  "#?'?\\(\\(?:\\sw\\|\\s_\\)+\\)"
+  "Regexp for the defined name after a definer; group 1 is the name.")
+
+(defconst hive-mcp-cljel-highlighting--function-definer-regexp
+  (format "^[[:blank:]]*(%s\\_>[[:space:]]+%s"
+          (regexp-opt hive-mcp-cljel-highlighting-function-definers t)
+          hive-mcp-cljel-highlighting--name-regexp)
+  "Top-level function definer (group 1) and its name (group 2).")
+
+(defconst hive-mcp-cljel-highlighting--variable-definer-regexp
+  (format "^[[:blank:]]*(%s\\_>[[:space:]]+%s"
+          (regexp-opt hive-mcp-cljel-highlighting-variable-definers t)
+          hive-mcp-cljel-highlighting--name-regexp)
+  "Top-level variable definer (group 1) and its name (group 2).")
+
+(defconst hive-mcp-cljel-highlighting--definition-regexp
+  (format "^[[:blank:]]*(%s\\_>[[:space:]]+%s"
+          (regexp-opt (append hive-mcp-cljel-highlighting-function-definers
+                              hive-mcp-cljel-highlighting-variable-definers)
+                      t)
+          hive-mcp-cljel-highlighting--name-regexp)
+  "Any top-level Elisp definer (group 1) and its name (group 2).")
+
+(defconst hive-mcp-cljel-highlighting--special-form-regexp
+  (format "(%s" (regexp-opt hive-mcp-cljel-highlighting-special-forms 'symbols))
+  "An Elisp special form in call position; group 1 is its name.")
+
+(defconst hive-mcp-cljel-highlighting--quoted-symbol-regexp
+  "'\\(\\(?:\\sw\\|\\s_\\)+\\)"
+  "An Elisp quoted symbol; group 1 is the symbol.")
+
+;; ============================================================================
+;; Buffer state (all buffer-local, so turning the mode off restores it)
+;; ============================================================================
+
+(defvar-local hive-mcp-cljel-highlighting--installed nil
+  "Non-nil while this buffer carries the cljel highlighting changes.")
+
+(defvar-local hive-mcp-cljel-highlighting--saved nil
+  "Alist of (VARIABLE WAS-LOCAL . VALUE) saved before the mode changed them.")
+
+(defvar-local hive-mcp-cljel-highlighting--ts-settings nil
+  "The tree-sitter font-lock settings this mode appended in this buffer.")
+
+(defn- -save-and-set [variable value]
+  "Remember VARIABLE's buffer value, then set it buffer-locally to VALUE."
+  (push (cons variable (cons (local-variable-p variable)
+                             (and (boundp variable) (symbol-value variable))))
+        hive-mcp-cljel-highlighting--saved)
+  (funcall 'set (make-local-variable variable) value))
+
+(defn- -restore-saved []
+  "Put back every variable saved by `hive-mcp-cljel-highlighting--save-and-set'."
+  (dolist (entry hive-mcp-cljel-highlighting--saved)
+    (if (car (cdr entry))
+      (funcall 'set (make-local-variable (car entry)) (cdr (cdr entry)))
+      (kill-local-variable (car entry))))
+  (setq hive-mcp-cljel-highlighting--saved nil))
+
+(defn- -saved-value [variable]
+  "Return VARIABLE's value from before the mode changed it."
+  (cdr (cdr (assq variable hive-mcp-cljel-highlighting--saved))))
+
+(defn- -ts-buffer-p []
+  "Return non-nil when the current buffer runs clojure-ts-mode."
+  (and (fboundp 'treesit-parser-list)
+       (derived-mode-p 'clojure-ts-mode)))
+
+(defn- -in-string-or-comment-p [pos]
+  "Return non-nil when POS lies inside a string or a comment."
+  (save-excursion
+    (save-match-data
+      (ppss-comment-or-string-start (syntax-ppss pos)))))
+
+;; ============================================================================
+;; Classic clojure-mode font-lock
+;; ============================================================================
+
+(defn- -search [regexp limit]
+  "Search forward for REGEXP up to LIMIT, skipping strings and comments."
+  (let [found nil]
+    (while (and (not found) (re-search-forward regexp limit t))
+      (unless (hive-mcp-cljel-highlighting--in-string-or-comment-p
+               (match-beginning 1))
+        (setq found t)))
+    found))
+
+(defn- -match-function-definer [limit]
+  "Font-lock matcher for a function definer before LIMIT."
+  (hive-mcp-cljel-highlighting--search
+   hive-mcp-cljel-highlighting--function-definer-regexp limit))
+
+(defn- -match-variable-definer [limit]
+  "Font-lock matcher for a variable definer before LIMIT."
+  (hive-mcp-cljel-highlighting--search
+   hive-mcp-cljel-highlighting--variable-definer-regexp limit))
+
+(defn- -match-special-form [limit]
+  "Font-lock matcher for an Elisp special form before LIMIT."
+  (hive-mcp-cljel-highlighting--search
+   hive-mcp-cljel-highlighting--special-form-regexp limit))
+
+(defconst hive-mcp-cljel-highlighting--font-lock-keywords
+  '((hive-mcp-cljel-highlighting--match-function-definer
+     (1 font-lock-keyword-face t)
+     (2 font-lock-function-name-face t))
+    (hive-mcp-cljel-highlighting--match-variable-definer
+     (1 font-lock-keyword-face t)
+     (2 font-lock-variable-name-face t))
+    (hive-mcp-cljel-highlighting--match-special-form
+     (1 font-lock-keyword-face t))
+    ;; No override: a quote inside a string or comment keeps that face.
+    ("'\\(\\(?:\\sw\\|\\s_\\)+\\)"
+     (1 font-lock-constant-face nil)))
+  "Font-lock keywords `hive-mcp-cljel-mode' adds to clojure-mode buffers.")
+
+;; ============================================================================
+;; clojure-ts-mode font-lock
+;; ============================================================================
+
+(defn- -ts-name-node [head]
+  "Return the sym_name node of the name defined by the form HEAD starts."
+  (let [sibling (treesit-node-next-sibling (treesit-node-parent head) t)]
+    (while (and sibling
+                (member (treesit-node-type sibling)
+                        '("comment" "meta_lit" "old_meta_lit")))
+      (setq sibling (treesit-node-next-sibling sibling t)))
+    (when (and sibling (equal (treesit-node-type sibling) "quoting_lit"))
+      (setq sibling (treesit-node-child-by-field-name sibling "value")))
+    (when (and sibling (equal (treesit-node-type sibling) "sym_lit"))
+      (treesit-node-child-by-field-name sibling "name"))))
+
+(defn- -ts-fontify-head [node override start end]
+  "Fontify the head symbol NODE of a list, and the name it defines.
+OVERRIDE, START and END are as for `treesit-fontify-with-override'."
+  (let [head (treesit-node-text node t)
+        name-face (cond
+                    (member head hive-mcp-cljel-highlighting-function-definers)
+                    'font-lock-function-name-face
+                    (member head hive-mcp-cljel-highlighting-variable-definers)
+                    'font-lock-variable-name-face
+                    :else nil)]
+    (when (or name-face
+              (member head hive-mcp-cljel-highlighting-special-forms))
+      (treesit-fontify-with-override (treesit-node-start node)
+                                     (treesit-node-end node)
+                                     'font-lock-keyword-face
+                                     override start end))
+    (when name-face
+      (when-let* [name (hive-mcp-cljel-highlighting--ts-name-node node)]
+        (treesit-fontify-with-override (treesit-node-start name)
+                                       (treesit-node-end name)
+                                       name-face
+                                       override start end)))))
+
+(defn- -ts-font-lock-settings []
+  "Compile the tree-sitter font-lock settings for .cljel buffers."
+  (treesit-font-lock-rules
+   :language 'clojure
+   :feature 'definition
+   :override t
+   "(list_lit . (sym_lit name: (sym_name) @hive-mcp-cljel-highlighting--ts-fontify-head))"))
+
+(defn- -install-ts-font-lock []
+  "Append the .cljel rules to this buffer's tree-sitter font-lock settings."
+  (when (and (fboundp 'treesit-font-lock-rules)
+             (treesit-language-available-p 'clojure))
+    (setq hive-mcp-cljel-highlighting--ts-settings
+          (hive-mcp-cljel-highlighting--ts-font-lock-settings))
+    (setq-local treesit-font-lock-settings
+                (append treesit-font-lock-settings
+                        hive-mcp-cljel-highlighting--ts-settings))
+    (treesit-font-lock-recompute-features)))
+
+(defn- -uninstall-ts-font-lock []
+  "Remove the settings `hive-mcp-cljel-highlighting--install-ts-font-lock' added."
+  (when hive-mcp-cljel-highlighting--ts-settings
+    (setq-local treesit-font-lock-settings
+                (cl-remove-if (lambda (setting)
+                                (memq setting hive-mcp-cljel-highlighting--ts-settings))
+                              treesit-font-lock-settings))
+    (setq hive-mcp-cljel-highlighting--ts-settings nil)))
+
+;; ============================================================================
+;; Indentation
+;; ============================================================================
+
+(defn- -classic-indent [function-name]
+  "Return the clojure-mode indent spec of FUNCTION-NAME, a string.
+Elisp forms come from `hive-mcp-cljel-highlighting-indent-specs'; any
+other name is asked of the indent function this mode replaced."
+  (or (alist-get function-name hive-mcp-cljel-highlighting-indent-specs
+                 nil nil #'equal)
+      (let [previous (hive-mcp-cljel-highlighting--saved-value
+                      'clojure-get-indent-function)]
+        (when (functionp previous)
+          (funcall previous function-name)))))
+
+(defn- -ts-indent-rules []
+  "Return `hive-mcp-cljel-highlighting-indent-specs' as clojure-ts-mode rules."
+  (mapcar (lambda (entry) (list (car entry) (list :block (cdr entry))))
+          hive-mcp-cljel-highlighting-indent-specs))
+
+(defn- -install-indentation []
+  "Install the Elisp indentation rules in this buffer only."
+  (if (hive-mcp-cljel-highlighting--ts-buffer-p)
+    ;; User rules come first, so they win over ours in the combined rules.
+    (hive-mcp-cljel-highlighting--save-and-set
+     'clojure-ts-semantic-indent-rules
+     (append (and (boundp 'clojure-ts-semantic-indent-rules)
+                  clojure-ts-semantic-indent-rules)
+             (hive-mcp-cljel-highlighting--ts-indent-rules)))
+    (hive-mcp-cljel-highlighting--save-and-set
+     'clojure-get-indent-function
+     'hive-mcp-cljel-highlighting--classic-indent)))
+
+;; ============================================================================
+;; Imenu
+;; ============================================================================
+
+(defn- -imenu-definitions []
+  "Return (NAME . POSITION) for every Elisp definition in the buffer."
+  (let [definitions nil]
+    (save-excursion
+      (save-match-data
+        (goto-char (point-min))
+        (while (re-search-forward hive-mcp-cljel-highlighting--definition-regexp nil t)
+          (let [name (match-string-no-properties 2)
+                pos (match-beginning 2)
+                head (match-beginning 1)]
+            (unless (hive-mcp-cljel-highlighting--in-string-or-comment-p head)
+              (push (cons name pos) definitions))))))
+    (nreverse definitions)))
+
+(defn- -imenu-create-index []
+  "Return the major mode's imenu index plus an \"Emacs Lisp\" group."
+  (let [previous (hive-mcp-cljel-highlighting--saved-value
+                  'imenu-create-index-function)
+        base (when (functionp previous) (funcall previous))
+        definitions (hive-mcp-cljel-highlighting--imenu-definitions)]
+    (if definitions
+      (append base (list (cons "Emacs Lisp" definitions)))
+      base)))
+
+;; ============================================================================
+;; Minor mode
+;; ============================================================================
+
+(defn- -enable []
+  "Install every buffer-local change of `hive-mcp-cljel-mode'."
+  (unless hive-mcp-cljel-highlighting--installed
+    (setq hive-mcp-cljel-highlighting--installed t)
+    (if (hive-mcp-cljel-highlighting--ts-buffer-p)
+      (hive-mcp-cljel-highlighting--install-ts-font-lock)
+      (font-lock-add-keywords nil hive-mcp-cljel-highlighting--font-lock-keywords
+                              'append))
+    (hive-mcp-cljel-highlighting--install-indentation)
+    (hive-mcp-cljel-highlighting--save-and-set
+     'imenu-create-index-function
+     'hive-mcp-cljel-highlighting--imenu-create-index)
+    (setq imenu--index-alist nil)
+    (font-lock-flush)))
+
+(defn- -disable []
+  "Undo every change `hive-mcp-cljel-highlighting--enable' made."
+  (when hive-mcp-cljel-highlighting--installed
+    (setq hive-mcp-cljel-highlighting--installed nil)
+    (font-lock-remove-keywords nil hive-mcp-cljel-highlighting--font-lock-keywords)
+    (hive-mcp-cljel-highlighting--uninstall-ts-font-lock)
+    (hive-mcp-cljel-highlighting--restore-saved)
+    (setq imenu--index-alist nil)
+    (font-lock-flush)))
+
+(define-minor-mode hive-mcp-cljel-mode
+  "Highlight, index and indent Emacs Lisp forms in ClojureElisp buffers."
+  :lighter " CLJEL"
+  (if hive-mcp-cljel-mode
+    (hive-mcp-cljel-highlighting--enable)
+    (hive-mcp-cljel-highlighting--disable)))
+
+(defn- -cljel-buffer-p []
+  "Return non-nil when the buffer visits a .cljel file in a Clojure mode."
+  (and buffer-file-name
+       (string-suffix-p ".cljel" buffer-file-name)
+       (derived-mode-p 'clojure-mode 'clojure-ts-mode)))
+
+(defn- -maybe-enable []
+  "Turn on `hive-mcp-cljel-mode' in a .cljel buffer of a Clojure mode."
+  (when (hive-mcp-cljel-highlighting--cljel-buffer-p)
+    (hive-mcp-cljel-mode 1)))
+
+(defn- -enable-existing []
+  "Turn the mode on in .cljel buffers that were open before it loaded."
+  (dolist (buf (buffer-list))
+    (with-current-buffer buf
+      (unless hive-mcp-cljel-mode
+        (hive-mcp-cljel-highlighting--maybe-enable)))))
+
+;; The hooks are added when each Clojure mode loads, whichever loads first,
+;; this file or the mode; buffers already open are switched on then.
+(with-eval-after-load 'clojure-mode
+  (add-hook 'clojure-mode-hook 'hive-mcp-cljel-highlighting--maybe-enable)
+  (hive-mcp-cljel-highlighting--enable-existing))
+
+(with-eval-after-load 'clojure-ts-mode
+  (add-hook 'clojure-ts-mode-hook 'hive-mcp-cljel-highlighting--maybe-enable)
+  (hive-mcp-cljel-highlighting--enable-existing))
+
+;; .cljel opens in clojure-mode; a `major-mode-remap-alist' entry for
+;; clojure-mode selects clojure-ts-mode instead.
+(add-to-list 'auto-mode-alist '("\\.cljel\\'" . clojure-mode))
+
+(provide 'hive-mcp-cljel-highlighting)
