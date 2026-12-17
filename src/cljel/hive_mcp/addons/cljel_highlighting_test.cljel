@@ -1,90 +1,240 @@
 (ns hive-mcp-cljel-highlighting-test
-  "ERT tests for ClojureElisp font-lock, imenu and indentation support.")
+  "ERT tests for ClojureElisp font-lock, imenu and indentation support.
+
+The feature is required BEFORE clojure-mode, so these tests also check
+that the mode hooks itself in when clojure-mode loads later.")
 
 (require 'ert)
-(require 'clojure-mode)
-(require 'clojure-ts-mode nil t)
 (require 'hive-mcp-cljel-highlighting)
+(require 'clojure-mode)
+;; clojure-ts-mode needs Emacs 30; where it cannot load, its tests skip.
+(ignore-errors (require 'clojure-ts-mode nil t))
 
-(defun hive-mcp-cljel-highlighting-test--face-at (text needle)
-  "Return the face at NEEDLE in TEXT after enabling cljel support."
+;; ============================================================================
+;; Helpers
+;; ============================================================================
+
+(defn- -call [file mode text body]
+  "Call BODY with no arguments in a temp buffer holding TEXT.
+The buffer visits FILE (nothing is written) and runs the major MODE."
   (with-temp-buffer
     (insert text)
-    (setq buffer-file-name "sample.cljel")
-    (clojure-mode)
-    (font-lock-ensure)
+    (setq buffer-file-name file)
+    (funcall mode)
+    (unwind-protect
+        (funcall body)
+      (set-buffer-modified-p nil)
+      (setq buffer-file-name nil))))
+
+(defn- -faces-at [needle]
+  "Return the faces at the start of the first NEEDLE in the buffer, as a list."
+  (font-lock-ensure)
+  (save-excursion
     (goto-char (point-min))
     (search-forward needle)
-    (get-text-property (1- (point)) 'face)))
+    (let [face (get-text-property (match-beginning 0) 'face)]
+      (if (listp face) face (list face)))))
 
-(ert-deftest hive-mcp-cljel-highlighting-test-definers-highlight-name nil
-  "Elisp function and variable definitions use their corresponding faces."
-  (with-temp-buffer
-    (insert "(defun sample-fn () nil)\n(defcustom sample-option nil \"Option\")\n")
-    (setq buffer-file-name "sample.cljel")
-    (clojure-mode)
-    (should hive-mcp-cljel-mode)
-    (font-lock-ensure)
-    (goto-char (point-min))
-    (search-forward "sample-fn")
-    (should (eq 'font-lock-function-name-face
-                (get-text-property (1- (point)) 'face)))
-    (search-forward "sample-option")
-    (should (eq 'font-lock-function-name-face
-                (get-text-property (1- (point)) 'face))))
+(defn- -indented [text]
+  "Return TEXT indented by the current buffer's mode."
+  (erase-buffer)
+  (insert text)
+  (indent-region (point-min) (point-max))
+  (buffer-substring-no-properties (point-min) (point-max)))
 
-(ert-deftest hive-mcp-cljel-highlighting-test-elisp-forms-highlight nil
-  "Elisp special forms are fontified as keywords in .cljel buffers."
-  (with-temp-buffer
-    (insert "(with-current-buffer buffer (save-excursion (setq x 1)))")
-    (setq buffer-file-name "sample.cljel")
-    (clojure-mode)
-    (font-lock-ensure)
-    (goto-char (point-min))
-    (search-forward "with-current-buffer")
-    (should (eq 'font-lock-keyword-face (get-text-property (1- (point)) 'face)))
-    (search-forward "save-excursion")
-    (should (eq 'font-lock-keyword-face (get-text-property (1- (point)) 'face))))
+(defn- -ts-available-p []
+  "Return non-nil when clojure-ts-mode and its grammar can run."
+  (and (fboundp 'clojure-ts-mode)
+       (fboundp 'treesit-language-available-p)
+       (treesit-language-available-p 'clojure)))
 
-(ert-deftest hive-mcp-cljel-highlighting-test-imenu-finds-definers nil
-  "Imenu includes defun, defcustom, defface, defvar and derived-mode names."
-  (with-temp-buffer
-    (insert "(defun sample-fn () nil)\n(defcustom sample-option nil \"Option\")\n(defface sample-face nil \"Face\")\n(defvar sample-var nil)\n(define-derived-mode sample-mode prog-mode \"Sample\")\n")
-    (setq buffer-file-name "sample.cljel")
-    (clojure-mode)
-    (let* ((index (imenu--make-index-alist t))
-           (elisp (cdr (assoc "Emacs Lisp" index))))
-      (dolist (name '("sample-fn" "sample-option" "sample-face"
-                      "sample-var" "sample-mode"))
-        (should (assoc name elisp)))))
+(defconst hive-mcp-cljel-highlighting-test--definers
+  "(defun sample-fn () nil)\n(defcustom sample-option nil \"Option\")\n(defface sample-face nil \"Face\")\n(defvar sample-var nil)\n(define-derived-mode sample-mode prog-mode \"Sample\")\n(defalias 'sample-alias 'sample-fn)\n"
+  "A .cljel snippet holding one of each common Elisp definer.")
 
-(ert-deftest hive-mcp-cljel-highlighting-test-classic-indentation-specs nil
-  "Classic Clojure mode receives Emacs Lisp indentation specs."
-  (with-temp-buffer
-    (insert "(with-current-buffer buffer\nbody)\n")
-    (setq buffer-file-name "sample.cljel")
-    (clojure-mode)
-    (should (= 1 (get 'with-current-buffer 'clojure-indent-function)))
-    (should (= 0 (get 'save-excursion 'clojure-indent-function)))
-    (should (= 1 (get 'with-selected-window 'clojure-indent-function)))
-    (should (= 0 (get 'elisp-cond 'clojure-indent-function))))
+;; ============================================================================
+;; Enablement
+;; ============================================================================
+
+(ert-deftest hive-mcp-cljel-highlighting-test-enables-in-cljel-buffers nil
+  "The mode turns on in a .cljel clojure-mode buffer though it loaded first."
+  (hive-mcp-cljel-highlighting-test--call
+   "sample.cljel" #'clojure-mode ""
+   (lambda () (should hive-mcp-cljel-mode))))
 
 (ert-deftest hive-mcp-cljel-highlighting-test-non-cljel-is-unchanged nil
-  "The extension auto-enables only for file-backed .cljel buffers."
-  (with-temp-buffer
-    (insert "(defn ordinary [] nil)")
-    (setq buffer-file-name "ordinary.clj")
-    (clojure-mode)
-    (should-not hive-mcp-cljel-mode)))
+  "Only .cljel buffers get the mode."
+  (hive-mcp-cljel-highlighting-test--call
+   "ordinary.clj" #'clojure-mode "(defn ordinary [] nil)"
+   (lambda () (should-not hive-mcp-cljel-mode))))
 
-(ert-deftest hive-mcp-cljel-highlighting-test-ts-indent-rules nil
-  "Tree-sitter mode gets buffer-local Elisp indentation rules when available."
-  (when (and (fboundp 'clojure-ts-mode)
-             (boundp 'clojure-ts--semantic-indent-rules-cache))
-    (with-temp-buffer
-      (setq buffer-file-name "sample.cljel")
-      (clojure-ts-mode)
-      (when (boundp 'clojure-ts--semantic-indent-rules-cache)
-        (dolist (name '("elisp-cond" "with-current-buffer" "save-excursion"
-                        "with-selected-window"))
-          (should (assoc name clojure-ts--semantic-indent-rules-cache)))))))
+(ert-deftest hive-mcp-cljel-highlighting-test-auto-mode nil
+  ".cljel files open in clojure-mode."
+  (should (eq 'clojure-mode (cdr (assoc "\\.cljel\\'" auto-mode-alist)))))
+
+;; ============================================================================
+;; Font-lock (classic clojure-mode)
+;; ============================================================================
+
+(ert-deftest hive-mcp-cljel-highlighting-test-definer-faces nil
+  "Function definers name a function, variable definers name a variable."
+  (hive-mcp-cljel-highlighting-test--call
+   "sample.cljel" #'clojure-mode hive-mcp-cljel-highlighting-test--definers
+   (lambda ()
+     (should (memq 'font-lock-function-name-face
+                   (hive-mcp-cljel-highlighting-test--faces-at "sample-fn")))
+     (should (memq 'font-lock-variable-name-face
+                   (hive-mcp-cljel-highlighting-test--faces-at "sample-option")))
+     (should (memq 'font-lock-variable-name-face
+                   (hive-mcp-cljel-highlighting-test--faces-at "sample-face")))
+     (should (memq 'font-lock-function-name-face
+                   (hive-mcp-cljel-highlighting-test--faces-at "sample-mode")))
+     (should (memq 'font-lock-function-name-face
+                   (hive-mcp-cljel-highlighting-test--faces-at "sample-alias")))
+     (should (memq 'font-lock-keyword-face
+                   (hive-mcp-cljel-highlighting-test--faces-at "defcustom"))))))
+
+(ert-deftest hive-mcp-cljel-highlighting-test-special-forms nil
+  "Elisp special forms in call position are keywords."
+  (hive-mcp-cljel-highlighting-test--call
+   "sample.cljel" #'clojure-mode
+   "(with-current-buffer buffer (save-excursion (setq x 1)))"
+   (lambda ()
+     (should (memq 'font-lock-keyword-face
+                   (hive-mcp-cljel-highlighting-test--faces-at "with-current-buffer")))
+     (should (memq 'font-lock-keyword-face
+                   (hive-mcp-cljel-highlighting-test--faces-at "save-excursion")))
+     (should (memq 'font-lock-keyword-face
+                   (hive-mcp-cljel-highlighting-test--faces-at "setq"))))))
+
+(ert-deftest hive-mcp-cljel-highlighting-test-strings-are-left-alone nil
+  "A definer or a quote inside a string keeps the string face."
+  (hive-mcp-cljel-highlighting-test--call
+   "sample.cljel" #'clojure-mode
+   "(def doc \"(defun not-a-def ()) 'not-quoted\")"
+   (lambda ()
+     (let [faces (hive-mcp-cljel-highlighting-test--faces-at "not-a-def")]
+       (should (memq 'font-lock-string-face faces))
+       (should-not (memq 'font-lock-function-name-face faces)))
+     (should-not (memq 'font-lock-constant-face
+                       (hive-mcp-cljel-highlighting-test--faces-at "not-quoted"))))))
+
+(ert-deftest hive-mcp-cljel-highlighting-test-disable-removes-faces nil
+  "Turning the mode off drops its fontification."
+  (hive-mcp-cljel-highlighting-test--call
+   "sample.cljel" #'clojure-mode "(save-excursion (setq x 1))"
+   (lambda ()
+     (should (memq 'font-lock-keyword-face
+                   (hive-mcp-cljel-highlighting-test--faces-at "setq")))
+     (hive-mcp-cljel-mode -1)
+     (should-not (memq 'font-lock-keyword-face
+                       (hive-mcp-cljel-highlighting-test--faces-at "setq"))))))
+
+;; ============================================================================
+;; Imenu
+;; ============================================================================
+
+(ert-deftest hive-mcp-cljel-highlighting-test-imenu-finds-definers nil
+  "Imenu lists defun, defcustom, defface, defvar and derived-mode names."
+  (hive-mcp-cljel-highlighting-test--call
+   "sample.cljel" #'clojure-mode hive-mcp-cljel-highlighting-test--definers
+   (lambda ()
+     (let* [index (imenu--make-index-alist t)
+            elisp (cdr (assoc "Emacs Lisp" index))]
+       (dolist (name '("sample-fn" "sample-option" "sample-face"
+                       "sample-var" "sample-mode" "sample-alias"))
+         (should (assoc name elisp)))))))
+
+(ert-deftest hive-mcp-cljel-highlighting-test-imenu-disable-restores nil
+  "Turning the mode off gives the buffer back its own imenu indexer."
+  (hive-mcp-cljel-highlighting-test--call
+   "sample.cljel" #'clojure-mode "(defun sample-fn () nil)\n"
+   (lambda ()
+     (should (eq 'hive-mcp-cljel-highlighting--imenu-create-index
+                 imenu-create-index-function))
+     (hive-mcp-cljel-mode -1)
+     (should-not (eq 'hive-mcp-cljel-highlighting--imenu-create-index
+                     imenu-create-index-function))
+     (should-not (assoc "Emacs Lisp" (imenu--make-index-alist t))))))
+
+;; ============================================================================
+;; Indentation (classic clojure-mode)
+;; ============================================================================
+
+(ert-deftest hive-mcp-cljel-highlighting-test-classic-indentation nil
+  "Elisp forms indent like Elisp; elisp-cond aligns its clauses like cond."
+  (hive-mcp-cljel-highlighting-test--call
+   "sample.cljel" #'clojure-mode ""
+   (lambda ()
+     (should (equal "(with-current-buffer buf\n  (foo))"
+                    (hive-mcp-cljel-highlighting-test--indented
+                     "(with-current-buffer buf\n(foo))")))
+     (should (equal "(save-excursion\n  (foo))"
+                    (hive-mcp-cljel-highlighting-test--indented
+                     "(save-excursion\n(foo))")))
+     (should (equal "(with-selected-window win\n  (foo))"
+                    (hive-mcp-cljel-highlighting-test--indented
+                     "(with-selected-window win\n(foo))")))
+     (should (equal "(elisp-cond (a b)\n            (c d))"
+                    (hive-mcp-cljel-highlighting-test--indented
+                     "(elisp-cond (a b)\n(c d))"))))))
+
+(ert-deftest hive-mcp-cljel-highlighting-test-indentation-is-buffer-local nil
+  "Indent specs never leak into the global clojure-mode tables."
+  (let [global-function (default-value 'clojure-get-indent-function)
+        cljel-style "(save-excursion\n  (foo))"]
+    (hive-mcp-cljel-highlighting-test--call
+     "sample.cljel" #'clojure-mode ""
+     (lambda ()
+       (should (local-variable-p 'clojure-get-indent-function))
+       (should (eq global-function (default-value 'clojure-get-indent-function)))
+       (should-not (function-get 'with-current-buffer 'clojure-indent-function))
+       (hive-mcp-cljel-mode -1)
+       (should-not (local-variable-p 'clojure-get-indent-function))
+       (should-not (equal cljel-style (hive-mcp-cljel-highlighting-test--indented
+                                     "(save-excursion\n(foo))")))))
+    (hive-mcp-cljel-highlighting-test--call
+     "ordinary.clj" #'clojure-mode ""
+     (lambda ()
+       (should-not (equal cljel-style (hive-mcp-cljel-highlighting-test--indented
+                                     "(save-excursion\n(foo))")))))))
+
+;; ============================================================================
+;; clojure-ts-mode (skipped where it or its grammar is missing)
+;; ============================================================================
+
+(ert-deftest hive-mcp-cljel-highlighting-test-ts-font-lock nil
+  "clojure-ts-mode buffers get definer and special-form faces."
+  (skip-unless (hive-mcp-cljel-highlighting-test--ts-available-p))
+  (hive-mcp-cljel-highlighting-test--call
+   "sample.cljel" #'clojure-ts-mode
+   "(defcustom sample-option nil \"Option\")\n(defun sample-fn () (save-excursion (setq x 1)))\n"
+   (lambda ()
+     (should hive-mcp-cljel-mode)
+     (should (memq 'font-lock-variable-name-face
+                   (hive-mcp-cljel-highlighting-test--faces-at "sample-option")))
+     (should (memq 'font-lock-function-name-face
+                   (hive-mcp-cljel-highlighting-test--faces-at "sample-fn")))
+     (should (memq 'font-lock-keyword-face
+                   (hive-mcp-cljel-highlighting-test--faces-at "save-excursion")))
+     (hive-mcp-cljel-mode -1)
+     (should-not (memq 'font-lock-keyword-face
+                       (hive-mcp-cljel-highlighting-test--faces-at "save-excursion"))))))
+
+(ert-deftest hive-mcp-cljel-highlighting-test-ts-indentation nil
+  "clojure-ts-mode indents Elisp forms by buffer-local semantic rules."
+  (skip-unless (hive-mcp-cljel-highlighting-test--ts-available-p))
+  (let [global-rules (default-value 'clojure-ts-semantic-indent-rules)]
+    (hive-mcp-cljel-highlighting-test--call
+     "sample.cljel" #'clojure-ts-mode ""
+     (lambda ()
+       (should (assoc "with-current-buffer" clojure-ts-semantic-indent-rules))
+       (should (equal global-rules (default-value 'clojure-ts-semantic-indent-rules)))
+       (should (equal "(with-current-buffer buf\n  (foo))"
+                      (hive-mcp-cljel-highlighting-test--indented
+                       "(with-current-buffer buf\n(foo))")))
+       (should (equal "(save-excursion\n  (foo))"
+                      (hive-mcp-cljel-highlighting-test--indented
+                       "(save-excursion\n(foo))")))
+       (hive-mcp-cljel-mode -1)
+       (should-not (assoc "with-current-buffer" clojure-ts-semantic-indent-rules))))))

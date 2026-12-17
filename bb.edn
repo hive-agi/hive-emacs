@@ -18,7 +18,9 @@
           ;; never committed, so GPL sources stay out of the tree.
           (def elisp-test-deps
             [["https://github.com/clojure-emacs/parseclj" "v1.1.1"]
-             ["https://github.com/clojure-emacs/parseedn" "v1.2.1"]])
+             ["https://github.com/clojure-emacs/parseedn" "v1.2.1"]
+             ;; hive-mcp-cljel-highlighting-test runs against the real mode.
+             ["https://github.com/clojure-emacs/clojure-mode" "v5.24.0"]])
           (def elisp-vendor-root (str (fs/path repo-root ".cache" "elisp-vendor")))
           (defn vendored-dep-dirs []
             (->> elisp-test-deps
