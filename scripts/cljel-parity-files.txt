@@ -51,6 +51,7 @@ hive_mcp/addons/swarm/prompts.cljel
 hive_mcp/addons/swarm/slaves.cljel
 hive_mcp/addons/swarm/tasks.cljel
 hive_mcp/addons/swarm/terminal.cljel
+hive_mcp/addons/swarm_test.cljel
 hive_mcp/addons/vibe_kanban.cljel
 hive_mcp/addons/workflow_chat.cljel
 hive_mcp/addons/workflow_ui.cljel
