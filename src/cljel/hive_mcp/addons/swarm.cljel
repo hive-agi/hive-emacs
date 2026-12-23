@@ -500,12 +500,17 @@ Includes cwd for bootstrap sync to derive project-id (ADR-001 Phase 2)."
 
 (defn- -format-ling-data [id slave]
   "Format SLAVE with ID as alist for lings list API response.
-Returns an alist with slave-id, name, presets, cwd, and status."
+Returns an alist with slave-id, name, presets, cwd, status, spawn-mode and
+buffer. The buffer is its name, since a buffer object cannot be JSON encoded;
+it is nil, JSON null, when the slave has none or it was killed."
   (list (cons 'slave-id id)
         (cons 'name (plist-get slave :name))
         (cons 'presets (-get-presets-or-empty slave))
         (cons 'cwd (plist-get slave :cwd))
-        (cons 'status (-get-slave-status-name slave))))
+        (cons 'status (-get-slave-status-name slave))
+        (cons 'spawn-mode (plist-get slave :spawn-mode))
+        (cons 'buffer (when-let* [buf (plist-get slave :buffer)]
+                        (buffer-name buf)))))
 
 (defn- -format-orphan-detail [orphan]
   "Format ORPHAN plist as alist for status API response.

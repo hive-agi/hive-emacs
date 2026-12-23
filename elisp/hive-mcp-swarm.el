@@ -354,8 +354,9 @@
   (list (cons 'slave-id id) (cons 'name (plist-get slave :name)) (cons 'status (hive-mcp-swarm--get-slave-status-name slave)) (cons 'depth (plist-get slave :depth)) (cons 'parent-id (plist-get slave :parent-id)) (cons 'cwd (plist-get slave :cwd)) (cons 'current-task (plist-get slave :current-task)) (cons 'tasks-completed (plist-get slave :tasks-completed))))
 
 (defun hive-mcp-swarm--format-ling-data (id slave)
-  "Format SLAVE with ID as alist for lings list API response.\nReturns an alist with slave-id, name, presets, cwd, and status."
-  (list (cons 'slave-id id) (cons 'name (plist-get slave :name)) (cons 'presets (hive-mcp-swarm--get-presets-or-empty slave)) (cons 'cwd (plist-get slave :cwd)) (cons 'status (hive-mcp-swarm--get-slave-status-name slave))))
+  "Format SLAVE with ID as alist for lings list API response.\nReturns an alist with slave-id, name, presets, cwd, status, spawn-mode and\nbuffer. The buffer is its name, since a buffer object cannot be JSON encoded;\nit is nil, JSON null, when the slave has none or it was killed."
+  (list (cons 'slave-id id) (cons 'name (plist-get slave :name)) (cons 'presets (hive-mcp-swarm--get-presets-or-empty slave)) (cons 'cwd (plist-get slave :cwd)) (cons 'status (hive-mcp-swarm--get-slave-status-name slave)) (cons 'spawn-mode (plist-get slave :spawn-mode)) (cons 'buffer (when-let* ((buf (plist-get slave :buffer)))
+    (buffer-name buf)))))
 
 (defun hive-mcp-swarm--format-orphan-detail (orphan)
   "Format ORPHAN plist as alist for status API response.\nIncludes orphan marker and discovery method."
