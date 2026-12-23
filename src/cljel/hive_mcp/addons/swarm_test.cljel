@@ -1,0 +1,84 @@
+(ns hive-mcp-swarm-test
+  "ERT contract tests for hive-mcp-swarm.
+
+One contract: every slave `hive-mcp-swarm-list-lings' lists says how it was
+spawned and which buffer it has. hive-mcp tells a ling only this table
+remembers from a real one by `buffer', so no buffer must reach it as JSON
+null, never as a missing field, false or {}."
+  (:require [cl-lib]))
+
+(require 'ert)
+(require 'json)
+
+;; The default of this option does not evaluate in a clean Emacs, so the addon
+;; loads only where the option already has a value.
+(unless (boundp 'hive-mcp-swarm-presets-dir)
+  (set-default-toplevel-value 'hive-mcp-swarm-presets-dir nil))
+(require 'hive-mcp-swarm)
+
+(defn- -listed-json [setup]
+  "Call SETUP with an empty slave table, then return each listed ling's JSON.
+The answer is an alist of slave-id -> JSON text. The real table is untouched."
+  (let [orig-slaves hive-mcp-swarm--slaves]
+    (unwind-protect
+        (progn
+          (setq hive-mcp-swarm--slaves (make-hash-table :test 'equal))
+          (funcall setup)
+          (mapcar (lambda (ling)
+                    (cons (cdr (assq 'slave-id ling)) (json-encode ling)))
+                  (hive-mcp-swarm-list-lings)))
+      (setq hive-mcp-swarm--slaves orig-slaves))))
+
+(defn- -json-of [id listed]
+  "The JSON text of the ling ID in LISTED."
+  (cdr (assoc id listed)))
+
+(ert-deftest hive-mcp-swarm-test-list-lings-names-a-live-buffer ()
+  "A ling with a buffer is listed with the buffer's name."
+  (let [buf (generate-new-buffer "*hive-mcp-swarm-test-ling*")]
+    (unwind-protect
+        (let [listed (hive-mcp-swarm-test--listed-json
+                      (lambda ()
+                        (puthash "with-buffer"
+                                 (list :name "with-buffer" :status 'idle :cwd "/w"
+                                       :spawn-mode "claude" :buffer buf)
+                                 hive-mcp-swarm--slaves)))]
+          (should (equal (hive-mcp-swarm-test--json-of "with-buffer" listed)
+                         (format "{\"slave-id\":\"with-buffer\",\"name\":\"with-buffer\",\"presets\":null,\"cwd\":\"/w\",\"status\":\"idle\",\"spawn-mode\":\"claude\",\"buffer\":\"%s\"}"
+                                 (buffer-name buf)))))
+      (kill-buffer buf))))
+
+(ert-deftest hive-mcp-swarm-test-list-lings-headless-buffer-is-null ()
+  "A headless ling is listed with an explicit null buffer."
+  (let [listed (hive-mcp-swarm-test--listed-json
+                (lambda ()
+                  (puthash "headless"
+                           (list :name "headless" :status 'working :cwd "/w"
+                                 :spawn-mode "headless" :buffer nil)
+                           hive-mcp-swarm--slaves)))]
+    (should (equal (hive-mcp-swarm-test--json-of "headless" listed)
+                   "{\"slave-id\":\"headless\",\"name\":\"headless\",\"presets\":null,\"cwd\":\"/w\",\"status\":\"working\",\"spawn-mode\":\"headless\",\"buffer\":null}"))))
+
+(ert-deftest hive-mcp-swarm-test-list-lings-shout-row-buffer-is-null ()
+  "A row a shout created has no cwd and an explicit null buffer.
+hive-mcp's reconcile test reads this same text."
+  (let [listed (hive-mcp-swarm-test--listed-json
+                (lambda ()
+                  (hive-mcp-swarm--sync-state-from-hivemind
+                   (list :agent-id "es22-mem-o-wg6" :event-type "hivemind-progress"))))]
+    (should (equal (hive-mcp-swarm-test--json-of "es22-mem-o-wg6" listed)
+                   "{\"slave-id\":\"es22-mem-o-wg6\",\"name\":\"es22-mem-o-wg6\",\"presets\":null,\"cwd\":null,\"status\":\"working\",\"spawn-mode\":\"headless\",\"buffer\":null}"))))
+
+(ert-deftest hive-mcp-swarm-test-list-lings-killed-buffer-is-null ()
+  "A killed buffer is no buffer, and one such ling does not break the listing."
+  (let [buf (generate-new-buffer "*hive-mcp-swarm-test-dead*")]
+    (kill-buffer buf)
+    (let [listed (hive-mcp-swarm-test--listed-json
+                  (lambda ()
+                    (puthash "killed"
+                             (list :name "killed" :status 'idle :cwd "/w" :buffer buf)
+                             hive-mcp-swarm--slaves)))]
+      (should (string-suffix-p "\"spawn-mode\":null,\"buffer\":null}"
+                               (hive-mcp-swarm-test--json-of "killed" listed))))))
+
+(provide 'hive-mcp-swarm-test)
