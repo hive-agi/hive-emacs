@@ -1,18 +1,18 @@
 {:paths ["src" "resources" "elisp"]
 
- :deps {org.clojure/clojure {:mvn/version "1.12.6"}
+ :deps {org.clojure/clojure {:mvn/version "1.12.8"}
         org.clojure/data.json {:mvn/version "2.5.2"}
         com.taoensso/timbre {:mvn/version "6.8.0"}
 
         ;; DataScript for daemon store (DaemonDS)
         datascript/datascript {:mvn/version "1.8.1"}
-        org.replikativ/persistent-sorted-set {:mvn/version "0.5.149"}
+        org.replikativ/persistent-sorted-set {:mvn/version "0.5.155"}
 
         ;; hive-dsl — Result monad, rescue/guard DSL
         io.github.hive-agi/hive-dsl {:mvn/version "0.8.4"}
 
         ;; Malli schemas are the contract/type/proof source of truth.
-        metosin/malli {:mvn/version "0.20.3"}
+        metosin/malli {:mvn/version "0.20.4"}
         io.github.hive-agi/hive-schemas {:mvn/version "0.2.6"}
 
         ;; Bounded execution for emacsclient effects.
@@ -34,7 +34,7 @@
         io.github.hive-agi/hive-di {:mvn/version "0.5.4"}
 
         ;; Process execution for emacsclient subprocess
-        babashka/process {:mvn/version "0.6.25"}
+        babashka/process {:mvn/version "0.6.27"}
 
         ;; Direct nREPL client: an eval that names a port never waits on Emacs.
         nrepl/nrepl {:mvn/version "1.8.0"}
@@ -52,13 +52,13 @@
 
   :typed
   {:extra-paths ["src-typed"]
-   :extra-deps {org.typedclojure/typed.clj.checker {:mvn/version "1.4.0"}}}
+   :extra-deps {org.typedclojure/typed.clj.checker {:mvn/version "1.4.2"}}}
 
   :ansatz-test
   {:extra-paths ["test-ansatz"]
    :extra-deps {io.github.cognitect-labs/test-runner
                 {:git/tag "v0.5.1" :git/sha "dfb30dd"}
-                org.replikativ/ansatz {:mvn/version "0.2.715"}
+                org.replikativ/ansatz {:mvn/version "0.2.748"}
                 io.github.hive-agi/hive-test {:mvn/version "0.6.3"}}
    :main-opts ["-m" "cognitect.test-runner" "-d" "test-ansatz"]}
 
