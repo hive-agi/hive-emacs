@@ -170,14 +170,14 @@
     (hive-mcp-cider-nrepl--deep-merge merged (parseedn-read-str s))))
     (parseedn-print-str merged)))
 
-(defun hive-mcp-cider-nrepl-launch-plan (repl-type port &optional extra-args aliases extra-deps middleware readers project-dir)
-  "Build the launch plan for REPL-TYPE on PORT.\nReturns a plist:\n  :command      the argv list for `start-process'\n  :env          \"VAR=VALUE\" entries to prepend to `process-environment'\n  :diagnostics  plists of (:level :code :message) the caller must surface\nThe caller owns the working directory. REPL-TYPE is one of 'clj, 'cljs,\n'cljel, 'cljw, or 'cljrs, and ALIASES, EXTRA-DEPS, EXTRA-ARGS and MIDDLEWARE\nbehave as documented on `build-command'.\nThe native runtimes 'cljw and 'cljrs launch their own binary's\n`nrepl --port' subcommand and deliver\n`hive-mcp-cider-nrepl-native-source-roots' through the transport\n`hive-mcp-cider-runtime-classpath-transport' resolves for them: an argv\nfragment, an environment entry, or none plus a diagnostic naming the roots\nthat were not delivered.\nPROJECT-DIR is the spawn's cwd and enables checkout-local binary resolution.\nPure given READERS, which default to readers consulting variables, the\nenvironment, `hive-mcp-config-file' and the runtime binary."
+(defun hive-mcp-cider-nrepl-launch-plan (repl-type port &optional extra-args aliases extra-deps middleware readers spawn-dir)
+  "Build the launch plan for REPL-TYPE on PORT.\nReturns a plist:\n  :command      the argv list for `start-process'\n  :env          \"VAR=VALUE\" entries to prepend to `process-environment'\n  :diagnostics  plists of (:level :code :message) the caller must surface\nThe caller owns the working directory. REPL-TYPE is one of 'clj, 'cljs,\n'cljel, 'cljw, or 'cljrs, and ALIASES, EXTRA-DEPS, EXTRA-ARGS and MIDDLEWARE\nbehave as documented on `build-command'.\nThe native runtimes 'cljw and 'cljrs launch their own binary's\n`nrepl --port' subcommand and deliver\n`hive-mcp-cider-nrepl-native-source-roots' through the transport\n`hive-mcp-cider-runtime-classpath-transport' resolves for them: an argv\nfragment, an environment entry, or none plus a diagnostic naming the roots\nthat were not delivered.\nSPAWN-DIR is the spawn's cwd and enables checkout-local binary resolution.\nPure given READERS, which default to readers consulting variables, the\nenvironment, `hive-mcp-config-file' and the runtime binary."
   (let* ((port-str (number-to-string port))
         (effective-aliases (or aliases hive-mcp-cider-nrepl-launch-aliases))
         (main-flag (hive-mcp-cider-nrepl-launch-flag effective-aliases))
         (overrides (append extra-deps (delq nil (list (hive-mcp-cider-nrepl-main-opts-neutralizer effective-aliases)))))
         (clj-deps (format "{:deps {nrepl/nrepl {:mvn/version \"%s\"} cider/cider-nrepl {:mvn/version \"%s\"}}}" hive-mcp-cider-nrepl-version hive-mcp-cider-nrepl-cider-nrepl-version))
-        (cljel-deps (format "{:deps {nrepl/nrepl {:mvn/version \"%s\"} cider/cider-nrepl {:mvn/version \"%s\"} io.github.BuddhiLW/clojure-elisp {:local/root \"%s\"}}}" hive-mcp-cider-nrepl-version hive-mcp-cider-nrepl-cider-nrepl-version (project-dir 'cljel)))
+        (cljel-deps (format "{:deps {nrepl/nrepl {:mvn/version \"%s\"} cider/cider-nrepl {:mvn/version \"%s\"} io.github.BuddhiLW/clojure-elisp {:local/root \"%s\"}}}" hive-mcp-cider-nrepl-version hive-mcp-cider-nrepl-cider-nrepl-version (hive-mcp-cider-nrepl-project-dir 'cljel)))
         (sdeps-for (lambda (base)
     (if overrides (hive-mcp-cider-nrepl-merge-deps-edn base overrides) base)))
         (mw-for (lambda (built-ins)
@@ -191,7 +191,7 @@
         (command (let* ((pcase-dispatch-value-246 repl-type))
     (cond
   ((equal pcase-dispatch-value-246 'cljs) (list "npx" "shadow-cljs" "watch" hive-mcp-cider-nrepl-shadow-build))
-  ((or (equal pcase-dispatch-value-246 'cljw) (equal pcase-dispatch-value-246 'cljrs)) (append (list (or (hive-mcp-cider-runtime-binary repl-type readers project-dir) (symbol-name repl-type)) "nrepl" "--port" port-str) (hive-mcp-cider-runtime-transport-argv transport roots)))
+  ((or (equal pcase-dispatch-value-246 'cljw) (equal pcase-dispatch-value-246 'cljrs)) (append (list (or (hive-mcp-cider-runtime-binary repl-type readers spawn-dir) (symbol-name repl-type)) "nrepl" "--port" port-str) (hive-mcp-cider-runtime-transport-argv transport roots)))
   ((equal pcase-dispatch-value-246 'cljel) (append (list "clojure" "-Sdeps" (funcall sdeps-for cljel-deps)) extra-args (list main-flag "-m" "nrepl.cmdline" "--port" port-str "--middleware" (funcall mw-for '("cider.nrepl/cider-middleware" "clojure-elisp.nrepl/wrap-cljel")))))
   (t (append (list "clojure" "-Sdeps" (funcall sdeps-for clj-deps)) extra-args (list main-flag "-m" "nrepl.cmdline" "--port" port-str "--middleware" (funcall mw-for '("cider.nrepl/cider-middleware")))))))))
     (list :command command :env (when native-p

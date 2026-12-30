@@ -288,7 +288,7 @@ bash script assigns one var), so layered deps must be merged into one map:
         (-deep-merge merged (parseedn-read-str s))))
     (parseedn-print-str merged)))
 
-(defn launch-plan [repl-type port &optional extra-args aliases extra-deps middleware readers project-dir]
+(defn launch-plan [repl-type port &optional extra-args aliases extra-deps middleware readers spawn-dir]
   "Build the launch plan for REPL-TYPE on PORT.
 Returns a plist:
   :command      the argv list for `start-process'
@@ -303,7 +303,7 @@ The native runtimes 'cljw and 'cljrs launch their own binary's
 `hive-mcp-cider-runtime-classpath-transport' resolves for them: an argv
 fragment, an environment entry, or none plus a diagnostic naming the roots
 that were not delivered.
-PROJECT-DIR is the spawn's cwd and enables checkout-local binary resolution.
+SPAWN-DIR is the spawn's cwd and enables checkout-local binary resolution.
 Pure given READERS, which default to readers consulting variables, the
 environment, `hive-mcp-config-file' and the runtime binary."
   (let* [port-str (number-to-string port)
@@ -339,7 +339,7 @@ environment, `hive-mcp-config-file' and the runtime binary."
            ((equal pcase-dispatch-value-246 'cljs)
             (list "npx" "shadow-cljs" "watch" hive-mcp-cider-nrepl-shadow-build))
            ((or (equal pcase-dispatch-value-246 'cljw) (equal pcase-dispatch-value-246 'cljrs))
-            (append (list (or (hive-mcp-cider-runtime-binary repl-type readers project-dir)
+            (append (list (or (hive-mcp-cider-runtime-binary repl-type readers spawn-dir)
                               (symbol-name repl-type))
                           "nrepl" "--port" port-str)
                     (hive-mcp-cider-runtime-transport-argv transport roots)))
