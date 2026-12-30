@@ -288,7 +288,7 @@ bash script assigns one var), so layered deps must be merged into one map:
         (-deep-merge merged (parseedn-read-str s))))
     (parseedn-print-str merged)))
 
-(defn launch-plan [repl-type port &optional extra-args aliases extra-deps middleware readers]
+(defn launch-plan [repl-type port &optional extra-args aliases extra-deps middleware readers project-dir]
   "Build the launch plan for REPL-TYPE on PORT.
 Returns a plist:
   :command      the argv list for `start-process'
@@ -303,6 +303,7 @@ The native runtimes 'cljw and 'cljrs launch their own binary's
 `hive-mcp-cider-runtime-classpath-transport' resolves for them: an argv
 fragment, an environment entry, or none plus a diagnostic naming the roots
 that were not delivered.
+PROJECT-DIR is the spawn's cwd and enables checkout-local binary resolution.
 Pure given READERS, which default to readers consulting variables, the
 environment, `hive-mcp-config-file' and the runtime binary."
   (let* [port-str (number-to-string port)
@@ -338,7 +339,7 @@ environment, `hive-mcp-config-file' and the runtime binary."
            ((equal pcase-dispatch-value-246 'cljs)
             (list "npx" "shadow-cljs" "watch" hive-mcp-cider-nrepl-shadow-build))
            ((or (equal pcase-dispatch-value-246 'cljw) (equal pcase-dispatch-value-246 'cljrs))
-            (append (list (or (hive-mcp-cider-runtime-binary repl-type readers)
+            (append (list (or (hive-mcp-cider-runtime-binary repl-type readers project-dir)
                               (symbol-name repl-type))
                           "nrepl" "--port" port-str)
                     (hive-mcp-cider-runtime-transport-argv transport roots)))
@@ -361,8 +362,12 @@ environment, `hive-mcp-config-file' and the runtime binary."
           :env (when native-p
                  (hive-mcp-cider-runtime-transport-env transport roots))
           :diagnostics (when native-p
-                         (hive-mcp-cider-runtime-transport-diagnostics
-                          transport roots (symbol-name repl-type))))))
+                         (delq nil
+                               (append
+                                (hive-mcp-cider-runtime-transport-diagnostics
+                                 transport roots (symbol-name repl-type))
+                                (list (hive-mcp-cider-runtime-binary-diagnostic
+                                       repl-type (car command)))))))))
 
 (defn build-command [repl-type port &optional extra-args aliases extra-deps middleware]
   "Build the nREPL start command for REPL-TYPE on PORT.
@@ -516,7 +521,9 @@ Returns the process object."
                              extra-args
                              aliases
                              (append (local-deps-contents resolved-dir) extra-deps)
-                             middleware)
+                             middleware
+                             nil
+                             resolved-dir)
            process-environment (append (plist-get plan :env) process-environment)]
       (dolist (d (plist-get plan :diagnostics))
         (message "hive-mcp-cider-nrepl [%s]: %s" name (plist-get d :message)))

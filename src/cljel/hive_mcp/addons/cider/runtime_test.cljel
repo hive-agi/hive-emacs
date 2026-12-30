@@ -250,6 +250,41 @@ a bare name is looked up on PATH and falls back to itself."
   (should-not (hive-mcp-cider-runtime-binary 'clj nil))
   (should-not (hive-mcp-cider-runtime-binary 'cljel nil)))
 
+(ert-deftest hive-mcp-cider-runtime-test-binary-prefers-project-debug-then-release nil
+  "The project debug build wins, then release, before configured paths."
+  (let [dir (make-temp-file "hive-mcp-cider-runtime-test" t)
+        readers (list :custom-fn (lambda (_) "/configured/cljrs"))]
+    (unwind-protect
+        (let [debug (expand-file-name "target/debug/cljrs" dir)
+              release (expand-file-name "target/release/cljrs" dir)]
+          (make-directory (file-name-directory release) t)
+          (with-temp-file release (insert "release"))
+          (should (equal release (hive-mcp-cider-runtime-binary 'cljrs readers dir)))
+          (make-directory (file-name-directory debug) t)
+          (with-temp-file debug (insert "debug"))
+          (should (equal debug (hive-mcp-cider-runtime-binary 'cljrs readers dir))))
+      (delete-directory dir t))))
+
+(ert-deftest hive-mcp-cider-runtime-test-binary-project-falls-back-to-config nil
+  "No project target binary falls through to the existing config chain."
+  (let [dir (make-temp-file "hive-mcp-cider-runtime-test" t)]
+    (unwind-protect
+        (should (equal (expand-file-name "/configured/cljrs")
+                       (hive-mcp-cider-runtime-binary
+                        'cljrs (list :custom-fn (lambda (_) "/configured/cljrs")) dir)))
+      (delete-directory dir t))))
+
+(ert-deftest hive-mcp-cider-runtime-test-binary-diagnostic-names-path-and-mtime nil
+  "The launch diagnostic exposes the resolved binary and its modification time."
+  (let [file (make-temp-file "hive-mcp-cider-runtime-binary")]
+    (unwind-protect
+        (let [diag (hive-mcp-cider-runtime-binary-diagnostic 'cljrs file)]
+          (should (equal :runtime-binary (plist-get diag :code)))
+          (should (equal file (plist-get diag :binary)))
+          (should (plist-get diag :mtime))
+          (should (string-match-p (regexp-quote file) (plist-get diag :message))))
+      (delete-file file))))
+
 ;; ============================================================================
 ;; Source extensions
 ;; ============================================================================

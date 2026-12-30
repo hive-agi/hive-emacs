@@ -234,32 +234,45 @@ unconfigured, unprobeable cljw is assumed to accept no classpath. Pure."
                (hive-mcp-config-probe :cljw-classpath)
                (hive-mcp-config-literal :none)))))
 
-(defn binary-source [repl-type]
+(defn binary-source [repl-type &optional project-dir]
   "Return the source chain for REPL-TYPE's executable path, or nil.
-The terminal default is the bare command name, resolved through PATH by
-`binary'. A checkout-specific path belongs in `hive-mcp-config-file' or in
-the defcustom, never in this default. Nil for a REPL-TYPE that is not a
-native runtime. Pure."
-  (let [pcase-dispatch-value-243 repl-type]
-  (elisp-cond
-    ((equal pcase-dispatch-value-243 'cljw) (setting-source 'hive-mcp-cider-nrepl-cljw-binary
-                           "HIVE_CLJW_BINARY" '(:cljw :binary) "cljw"))
-    ((equal pcase-dispatch-value-243 'cljrs) (setting-source 'hive-mcp-cider-nrepl-cljrs-binary
-                            "HIVE_CLJRS_BINARY" '(:cljrs :binary) "cljrs"))
-    (t nil))))
+When PROJECT-DIR contains a native build, `target/debug/<binary>' then
+`target/release/<binary>' precede the configured source chain. This keeps a
+worktree spawn on that worktree's build while preserving config and PATH as
+fallbacks. Nil for a REPL-TYPE that is not a native runtime."
+  (let* [binary-name (pcase repl-type
+                       ('cljw "cljw")
+                       ('cljrs "cljrs"))
+         project-sources (when (and binary-name project-dir)
+                           (mapcar (lambda (profile)
+                                     (let [candidate (expand-file-name
+                                                      (format "target/%s/%s" profile binary-name)
+                                                      project-dir)]
+                                       (when (file-exists-p candidate)
+                                         (hive-mcp-config-literal candidate))))
+                                   '("debug" "release")))
+         configured (pcase repl-type
+                      ('cljw (setting-source 'hive-mcp-cider-nrepl-cljw-binary
+                                            "HIVE_CLJW_BINARY" '(:cljw :binary) "cljw"))
+                      ('cljrs (setting-source 'hive-mcp-cider-nrepl-cljrs-binary
+                                             "HIVE_CLJRS_BINARY" '(:cljrs :binary) "cljrs"))
+                      (_ nil))]
+    (when configured
+      (hive-mcp-config-coalesce (delq nil (append project-sources (list configured)))))))
 
 ;; ============================================================================
 ;; Boundary — resolution against the live machine
 ;; ============================================================================
 
-(defn binary [repl-type &optional readers]
+(defn binary [repl-type &optional readers project-dir]
   "Resolve the executable path for native REPL-TYPE, or nil.
-A resolved value naming no directory is looked up on PATH, so \"cljw\" means
-the installed cljw and never a file of that name in the working directory.
-READERS defaults to probe-less readers: a binary path never needs a probe,
-and resolving it without one is what keeps `default-readers' from recurring
-through the capability it depends on."
-  (let [source (binary-source repl-type)]
+When PROJECT-DIR contains a native build, its debug then release binary wins
+before configured paths. A resolved value naming no directory is looked up
+on PATH, so \"cljw\" means the installed cljw and never a file of that name
+in the working directory. READERS defaults to probe-less readers: a binary
+path never needs a probe, and resolving it without one keeps
+`default-readers' from recurring through the capability it depends on."
+  (let [source (binary-source repl-type project-dir)]
     (when source
       (let [path (hive-mcp-config-resolve-source
                   source (or readers (hive-mcp-config-default-readers)))]
@@ -267,6 +280,21 @@ through the capability it depends on."
           (if (file-name-directory path)
               (expand-file-name path)
             (or (executable-find path) path)))))))
+
+(defn binary-diagnostic [repl-type path]
+  "Return an informational diagnostic naming PATH and its modification time.
+When the path cannot be stat'ed the mtime is reported as \"unavailable\"."
+  (when path
+    (let* [attributes (file-attributes path)
+           mtime (when attributes
+                   (format-time-string "%Y-%m-%dT%H:%M:%S%z"
+                                       (file-attribute-modification-time attributes)))]
+      (list :level :info
+            :code :runtime-binary
+            :binary path
+            :mtime (or mtime "unavailable")
+            :message (format "%s binary: %s (mtime %s)"
+                             (symbol-name repl-type) path (or mtime "unavailable"))))))
 
 (defn default-readers []
   "Return production readers with the cljw capability probe wired in. I/O."
