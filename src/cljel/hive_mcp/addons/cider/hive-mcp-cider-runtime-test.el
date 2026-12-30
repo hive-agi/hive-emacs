@@ -104,6 +104,35 @@
 
 (ert-deftest hive-mcp-cider-runtime-test-binary-non-native-is-nil nil "A JVM repl type has no native binary to resolve." (should-not (hive-mcp-cider-runtime-binary 'clj nil)) (should-not (hive-mcp-cider-runtime-binary 'cljel nil)))
 
+(ert-deftest hive-mcp-cider-runtime-test-binary-prefers-project-debug-then-release nil "The project debug build wins, then release, before configured paths." (let* ((dir (make-temp-file "hive-mcp-cider-runtime-test" t))
+        (readers (list :custom-fn (lambda (_)
+    "/configured/cljrs"))))
+    (unwind-protect
+    (let* ((debug (expand-file-name "target/debug/cljrs" dir))
+        (release (expand-file-name "target/release/cljrs" dir)))
+    (make-directory (file-name-directory release) t)
+    (with-temp-file release (insert "release"))
+    (should (equal release (hive-mcp-cider-runtime-binary 'cljrs readers dir)))
+    (make-directory (file-name-directory debug) t)
+    (with-temp-file debug (insert "debug"))
+    (should (equal debug (hive-mcp-cider-runtime-binary 'cljrs readers dir))))
+  (delete-directory dir t))))
+
+(ert-deftest hive-mcp-cider-runtime-test-binary-project-falls-back-to-config nil "No project target binary falls through to the existing config chain." (let* ((dir (make-temp-file "hive-mcp-cider-runtime-test" t)))
+    (unwind-protect
+    (should (equal (expand-file-name "/configured/cljrs") (hive-mcp-cider-runtime-binary 'cljrs (list :custom-fn (lambda (_)
+    "/configured/cljrs")) dir)))
+  (delete-directory dir t))))
+
+(ert-deftest hive-mcp-cider-runtime-test-binary-diagnostic-names-path-and-mtime nil "The launch diagnostic exposes the resolved binary and its modification time." (let* ((file (make-temp-file "hive-mcp-cider-runtime-binary")))
+    (unwind-protect
+    (let* ((diag (hive-mcp-cider-runtime-binary-diagnostic 'cljrs file)))
+    (should (equal :runtime-binary (plist-get diag :code)))
+    (should (equal file (plist-get diag :binary)))
+    (should (plist-get diag :mtime))
+    (should (string-match-p (regexp-quote file) (plist-get diag :message))))
+  (delete-file file))))
+
 (ert-deftest hive-mcp-cider-runtime-test-source-extensions-cover-both-runtimes nil "Each native runtime's own extension maps to clojure-mode.\nWithout these, a `.cljw'/`.cljrs' buffer opens in fundamental-mode: no\nparedit, no font-lock, no structural editing." (should (equal 'clojure-mode (cdr (assoc "\\.cljw\\'" hive-mcp-cider-runtime-source-extension-modes)))) (should (equal 'clojure-mode (cdr (assoc "\\.cljrs\\'" hive-mcp-cider-runtime-source-extension-modes)))))
 
 (ert-deftest hive-mcp-cider-runtime-test-source-extensions-match-real-names nil "The patterns match a real filename, and only at the end of it.\nA regexp is data here, so a typo would register silently and the file would\nstill open in fundamental-mode. `.cljw' must also not swallow `.clj'." (let* ((cljw (car (assoc "\\.cljw\\'" hive-mcp-cider-runtime-source-extension-modes)))
