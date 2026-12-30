@@ -255,8 +255,7 @@ fallbacks. Nil for a REPL-TYPE that is not a native runtime."
                       ('cljw (setting-source 'hive-mcp-cider-nrepl-cljw-binary
                                             "HIVE_CLJW_BINARY" '(:cljw :binary) "cljw"))
                       ('cljrs (setting-source 'hive-mcp-cider-nrepl-cljrs-binary
-                                             "HIVE_CLJRS_BINARY" '(:cljrs :binary) "cljrs"))
-                      (_ nil))]
+                                             "HIVE_CLJRS_BINARY" '(:cljrs :binary) "cljrs")))]
     (when configured
       (hive-mcp-config-coalesce (delq nil (append project-sources (list configured)))))))
 
