@@ -170,8 +170,8 @@
     (hive-mcp-cider-nrepl--deep-merge merged (parseedn-read-str s))))
     (parseedn-print-str merged)))
 
-(defun hive-mcp-cider-nrepl-launch-plan (repl-type port &optional extra-args aliases extra-deps middleware readers)
-  "Build the launch plan for REPL-TYPE on PORT.\nReturns a plist:\n  :command      the argv list for `start-process'\n  :env          \"VAR=VALUE\" entries to prepend to `process-environment'\n  :diagnostics  plists of (:level :code :message) the caller must surface\nThe caller owns the working directory. REPL-TYPE is one of 'clj, 'cljs,\n'cljel, 'cljw, or 'cljrs, and ALIASES, EXTRA-DEPS, EXTRA-ARGS and MIDDLEWARE\nbehave as documented on `build-command'.\nThe native runtimes 'cljw and 'cljrs launch their own binary's\n`nrepl --port' subcommand and deliver\n`hive-mcp-cider-nrepl-native-source-roots' through the transport\n`hive-mcp-cider-runtime-classpath-transport' resolves for them: an argv\nfragment, an environment entry, or none plus a diagnostic naming the roots\nthat were not delivered.\nPure given READERS, which default to readers consulting variables, the\nenvironment, `hive-mcp-config-file' and the runtime binary."
+(defun hive-mcp-cider-nrepl-launch-plan (repl-type port &optional extra-args aliases extra-deps middleware readers spawn-dir)
+  "Build the launch plan for REPL-TYPE on PORT.\nReturns a plist:\n  :command      the argv list for `start-process'\n  :env          \"VAR=VALUE\" entries to prepend to `process-environment'\n  :diagnostics  plists of (:level :code :message) the caller must surface\nThe caller owns the working directory. REPL-TYPE is one of 'clj, 'cljs,\n'cljel, 'cljw, or 'cljrs, and ALIASES, EXTRA-DEPS, EXTRA-ARGS and MIDDLEWARE\nbehave as documented on `build-command'.\nThe native runtimes 'cljw and 'cljrs launch their own binary's\n`nrepl --port' subcommand and deliver\n`hive-mcp-cider-nrepl-native-source-roots' through the transport\n`hive-mcp-cider-runtime-classpath-transport' resolves for them: an argv\nfragment, an environment entry, or none plus a diagnostic naming the roots\nthat were not delivered.\nSPAWN-DIR is the spawn's cwd and enables checkout-local binary resolution.\nPure given READERS, which default to readers consulting variables, the\nenvironment, `hive-mcp-config-file' and the runtime binary."
   (let* ((port-str (number-to-string port))
         (effective-aliases (or aliases hive-mcp-cider-nrepl-launch-aliases))
         (main-flag (hive-mcp-cider-nrepl-launch-flag effective-aliases))
@@ -191,12 +191,12 @@
         (command (let* ((pcase-dispatch-value-246 repl-type))
     (cond
   ((equal pcase-dispatch-value-246 'cljs) (list "npx" "shadow-cljs" "watch" hive-mcp-cider-nrepl-shadow-build))
-  ((or (equal pcase-dispatch-value-246 'cljw) (equal pcase-dispatch-value-246 'cljrs)) (append (list (or (hive-mcp-cider-runtime-binary repl-type readers) (symbol-name repl-type)) "nrepl" "--port" port-str) (hive-mcp-cider-runtime-transport-argv transport roots)))
+  ((or (equal pcase-dispatch-value-246 'cljw) (equal pcase-dispatch-value-246 'cljrs)) (append (list (or (hive-mcp-cider-runtime-binary repl-type readers spawn-dir) (symbol-name repl-type)) "nrepl" "--port" port-str) (hive-mcp-cider-runtime-transport-argv transport roots)))
   ((equal pcase-dispatch-value-246 'cljel) (append (list "clojure" "-Sdeps" (funcall sdeps-for cljel-deps)) extra-args (list main-flag "-m" "nrepl.cmdline" "--port" port-str "--middleware" (funcall mw-for '("cider.nrepl/cider-middleware" "clojure-elisp.nrepl/wrap-cljel")))))
   (t (append (list "clojure" "-Sdeps" (funcall sdeps-for clj-deps)) extra-args (list main-flag "-m" "nrepl.cmdline" "--port" port-str "--middleware" (funcall mw-for '("cider.nrepl/cider-middleware")))))))))
     (list :command command :env (when native-p
     (hive-mcp-cider-runtime-transport-env transport roots)) :diagnostics (when native-p
-    (hive-mcp-cider-runtime-transport-diagnostics transport roots (symbol-name repl-type))))))
+    (delq nil (append (hive-mcp-cider-runtime-transport-diagnostics transport roots (symbol-name repl-type)) (list (hive-mcp-cider-runtime-binary-diagnostic repl-type (car command)))))))))
 
 (defun hive-mcp-cider-nrepl-build-command (repl-type port &optional extra-args aliases extra-deps middleware)
   "Build the nREPL start command for REPL-TYPE on PORT.\nReturns a list of (program . args) for `start-process'; the caller owns the\nworking directory. This is the :command of `launch-plan' — a launch that\nalso needs environment entries, or that must report why a source root was\nnot delivered, has to take the plan, since a bare argv can carry neither.\nREPL-TYPE is one of 'clj, 'cljs, 'cljel, 'cljw, or 'cljrs.\nUses inline -Sdeps plus ALIASES (default `hive-mcp-cider-nrepl-launch-aliases')\nso spawn works in any project without requiring a :nrepl or :dev alias.\nThe selected aliases' `:main-opts' are blanked through the same -Sdeps map\n(see `main-opts-neutralizer') — an alias that names its own -m would otherwise\nrun instead of nrepl.cmdline and the spawn would never open a port.\nEXTRA-DEPS is a list of deps EDN strings (e.g. local.deps.edn contents)\nmerged into the built-in -Sdeps map via `merge-deps-edn' — the CLI keeps\nonly the last -Sdeps, so layering must merge, not repeat the flag.\nMIDDLEWARE is a list of nREPL middleware symbol strings appended to the\nbuilt-in list for REPL-TYPE.\nEXTRA-ARGS is a list of raw CLI args spliced after -Sdeps and before the -M\nmain flag (e.g. '(\"-Srepro\") or JVM opts); everything after -M is\nmain-opts, so CLI opts must precede it.\nThe native runtimes 'cljw (ClojureWasm) and 'cljrs (clojurust) launch their\nown binary's `nrepl --port' subcommand; the JVM-only options (-Sdeps,\nALIASES, EXTRA-DEPS, MIDDLEWARE) do not apply and are ignored."
@@ -247,7 +247,7 @@
     (error "hive-mcp-cider-nrepl: no project directory for session '%s' (type=%s) — call code command=\"cider spawn\" name=\"%s\" project_dir=\"<worktree path>\" (directory is also accepted)" name (symbol-name repl-type) name))
     (let* ((default-directory (file-name-as-directory resolved-dir))
         (buf-name (format "*nREPL-%s*" name))
-        (plan (hive-mcp-cider-nrepl-launch-plan repl-type port extra-args aliases (append (hive-mcp-cider-nrepl-local-deps-contents resolved-dir) extra-deps) middleware))
+        (plan (hive-mcp-cider-nrepl-launch-plan repl-type port extra-args aliases (append (hive-mcp-cider-nrepl-local-deps-contents resolved-dir) extra-deps) middleware nil resolved-dir))
         (process-environment (append (plist-get plan :env) process-environment)))
     (dolist (d (plist-get plan :diagnostics))
     (message "hive-mcp-cider-nrepl [%s]: %s" name (plist-get d :message)))

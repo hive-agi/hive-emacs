@@ -115,21 +115,37 @@
   (hive-mcp-config-coalesce (delq nil (list (hive-mcp-config-custom 'hive-mcp-cider-runtime-cljw-classpath) (hive-mcp-config-env "HIVE_CLJW_CLASSPATH") (when hive-mcp-config-file
     (hive-mcp-config-edn-file hive-mcp-config-file '(:runtimes :cljw :classpath))) (hive-mcp-config-probe :cljw-classpath) (hive-mcp-config-literal :none)))))
 
-(defun hive-mcp-cider-runtime-binary-source (repl-type)
-  "Return the source chain for REPL-TYPE's executable path, or nil.\nThe terminal default is the bare command name, resolved through PATH by\n`binary'. A checkout-specific path belongs in `hive-mcp-config-file' or in\nthe defcustom, never in this default. Nil for a REPL-TYPE that is not a\nnative runtime. Pure."
-  (let* ((pcase-dispatch-value-243 repl-type))
-    (cond
-  ((equal pcase-dispatch-value-243 'cljw) (hive-mcp-cider-runtime-setting-source 'hive-mcp-cider-nrepl-cljw-binary "HIVE_CLJW_BINARY" '(:cljw :binary) "cljw"))
-  ((equal pcase-dispatch-value-243 'cljrs) (hive-mcp-cider-runtime-setting-source 'hive-mcp-cider-nrepl-cljrs-binary "HIVE_CLJRS_BINARY" '(:cljrs :binary) "cljrs"))
-  (t nil))))
+(defun hive-mcp-cider-runtime-binary-source (repl-type &optional project-dir)
+  "Return the source chain for REPL-TYPE's executable path, or nil.\nWhen PROJECT-DIR contains a native build, `target/debug/<binary>' then\n`target/release/<binary>' precede the configured source chain. This keeps a\nworktree spawn on that worktree's build while preserving config and PATH as\nfallbacks. Nil for a REPL-TYPE that is not a native runtime."
+  (let* ((binary-name (pcase repl-type
+  ((quote cljw) "cljw")
+  ((quote cljrs) "cljrs")))
+        (project-sources (when (and binary-name project-dir)
+    (mapcar (lambda (profile)
+    (let* ((candidate (expand-file-name (format "target/%s/%s" profile binary-name) project-dir)))
+    (when (file-exists-p candidate)
+    (hive-mcp-config-literal candidate)))) '("debug" "release"))))
+        (configured (pcase repl-type
+  ((quote cljw) (hive-mcp-cider-runtime-setting-source 'hive-mcp-cider-nrepl-cljw-binary "HIVE_CLJW_BINARY" '(:cljw :binary) "cljw"))
+  ((quote cljrs) (hive-mcp-cider-runtime-setting-source 'hive-mcp-cider-nrepl-cljrs-binary "HIVE_CLJRS_BINARY" '(:cljrs :binary) "cljrs")))))
+    (when configured
+    (hive-mcp-config-coalesce (delq nil (append project-sources (list configured)))))))
 
-(defun hive-mcp-cider-runtime-binary (repl-type &optional readers)
-  "Resolve the executable path for native REPL-TYPE, or nil.\nA resolved value naming no directory is looked up on PATH, so \"cljw\" means\nthe installed cljw and never a file of that name in the working directory.\nREADERS defaults to probe-less readers: a binary path never needs a probe,\nand resolving it without one is what keeps `default-readers' from recurring\nthrough the capability it depends on."
-  (let* ((source (hive-mcp-cider-runtime-binary-source repl-type)))
+(defun hive-mcp-cider-runtime-binary (repl-type &optional readers project-dir)
+  "Resolve the executable path for native REPL-TYPE, or nil.\nWhen PROJECT-DIR contains a native build, its debug then release binary wins\nbefore configured paths. A resolved value naming no directory is looked up\non PATH, so \"cljw\" means the installed cljw and never a file of that name\nin the working directory. READERS defaults to probe-less readers: a binary\npath never needs a probe, and resolving it without one keeps\n`default-readers' from recurring through the capability it depends on."
+  (let* ((source (hive-mcp-cider-runtime-binary-source repl-type project-dir)))
     (when source
     (let* ((path (hive-mcp-config-resolve-source source (or readers (hive-mcp-config-default-readers)))))
     (when path
     (if (file-name-directory path) (expand-file-name path) (or (executable-find path) path)))))))
+
+(defun hive-mcp-cider-runtime-binary-diagnostic (repl-type path)
+  "Return an informational diagnostic naming PATH and its modification time.\nWhen the path cannot be stat'ed the mtime is reported as \"unavailable\"."
+  (when path
+    (let* ((attributes (file-attributes path))
+        (mtime (when attributes
+    (format-time-string "%Y-%m-%dT%H:%M:%S%z" (file-attribute-modification-time attributes)))))
+    (list :level :info :code :runtime-binary :binary path :mtime (or mtime "unavailable") :message (format "%s binary: %s (mtime %s)" (symbol-name repl-type) path (or mtime "unavailable"))))))
 
 (defun hive-mcp-cider-runtime-default-readers ()
   "Return production readers with the cljw capability probe wired in. I/O."

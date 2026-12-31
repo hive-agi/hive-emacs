@@ -140,6 +140,20 @@
     'stub-process))) (should (eq 'stub-process (hive-mcp-cider-nrepl-launch-process "s" 7999 'clj dir))) (should (equal (file-name-as-directory dir) (car captured))) (should (equal "nrepl-s" (car (cdr captured)))) (should-not (member dir (car (cdr (cdr (cdr captured)))))))
   (delete-directory dir t))))
 
+(ert-deftest hive-mcp-cider-nrepl-test-cljrs-launch-plan-project-binary-and-diagnostic nil "The spawn project dir selects its debug binary and appears with mtime." (let* ((dir (make-temp-file "hive-mcp-cider-nrepl-test" t))
+        (binary (expand-file-name "target/debug/cljrs" dir)))
+    (unwind-protect
+    (progn
+  (make-directory (file-name-directory binary) t)
+  (with-temp-file binary (insert "binary"))
+  (let* ((plan (hive-mcp-cider-nrepl-launch-plan 'cljrs 7921 nil nil nil nil nil dir))
+        (diag (car (plist-get plan :diagnostics))))
+    (should (equal binary (car (plist-get plan :command))))
+    (should (eq :runtime-binary (plist-get diag :code)))
+    (should (equal binary (plist-get diag :binary)))
+    (should (plist-get diag :mtime))))
+  (delete-directory dir t))))
+
 (defun hive-mcp-cider-nrepl-test-run-tests ()
   "Run all hive-mcp-cider-nrepl ERT tests in batch."
   (interactive)
@@ -172,13 +186,13 @@
     (should (eq :classpath-unsupported (plist-get diag :code)))
     (should (string-match-p "src test" (plist-get diag :message))))))
 
-(ert-deftest hive-mcp-cider-nrepl-test-build-command-cljw-no-roots-no-cp nil "With no configured source roots the cljw branch emits no -cp at all.\nAn empty -cp would otherwise shadow $CLJW_PATH and the ./deps.edn :paths\nfallback, which are the other two rungs of cljw's own classpath resolution.\nNothing is reported either — there were no roots to drop." (let* ((plan (let* ((hive-mcp-cider-nrepl-cljw-binary "/tmp/cljw")
+(ert-deftest hive-mcp-cider-nrepl-test-build-command-cljw-no-roots-no-cp nil "With no configured source roots the cljw branch emits no -cp at all.\nAn empty -cp would otherwise shadow $CLJW_PATH and the ./deps.edn :paths\nfallback, which are the other two rungs of cljw's own classpath resolution.\nThe binary diagnostic remains present even when there are no roots to drop." (let* ((plan (let* ((hive-mcp-cider-nrepl-cljw-binary "/tmp/cljw")
         (hive-mcp-cider-runtime-cljw-classpath :cp)
         (hive-mcp-cider-nrepl-native-source-roots nil))
     (hive-mcp-cider-nrepl-launch-plan 'cljw 7920))))
     (should (equal 4 (length (plist-get plan :command))))
     (should-not (member "-cp" (plist-get plan :command)))
-    (should-not (plist-get plan :diagnostics))))
+    (should (eq :runtime-binary (plist-get (car (plist-get plan :diagnostics)) :code)))))
 
 (ert-deftest hive-mcp-cider-nrepl-test-build-command-appends-middleware nil "MIDDLEWARE strings append to the built-in list for the repl type." (let* ((cmd (let* ((hive-mcp-cider-nrepl-launch-aliases nil))
     (hive-mcp-cider-nrepl-build-command 'clj 7999 nil nil nil '("refactor-nrepl.middleware/wrap-refactor")))))
