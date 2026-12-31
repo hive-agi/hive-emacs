@@ -114,6 +114,16 @@ tests, and Typed Clojure aliases. The Ansatz suite proves the saturating capacit
 laws over every natural number and checks its executable model against the
 production primitive.
 
+<!-- addon-links:start -->
+## Connected addons
+
+These addons build on it:
+
+- [hive-olympus-emacs](https://github.com/hive-agi/hive-olympus-emacs): Olympus in Emacs: a manifest-only hive-olympus harness brick, elisp through hive.emacs's eval port
+
+The [whole graph](https://github.com/hive-agi/.github/blob/main/skills/hive-addons/references/graph.md) shows how all hive addons connect.
+<!-- addon-links:end -->
+
 ## License
 
 Copyright (c) 2024-2026 hive-agi contributors

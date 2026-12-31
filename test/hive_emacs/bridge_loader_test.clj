@@ -131,29 +131,47 @@
         (is (true? @b))))
     (is (= 1 @entry-attempts))))
 
+(deftest a-ready-bridge-takes-one-evaluation-per-call
+  (let [calls (atom [])
+        eval-fn (fn [code timeout]
+                  (swap! calls conj [code timeout])
+                  {:success true :result "3"})]
+    (is (= {:success true :result "3"}
+           (loader/eval-with-bridge eval-fn "(+ 1 2)" 9000)))
+    (is (= [9000] (mapv second @calls)))
+    (is (str/includes? (ffirst @calls) "(+ 1 2)"))))
+
+(deftest a-failing-form-is-answered-and-not-evaluated-again
+  (let [calls (atom 0)
+        failure {:success false :error "*ERROR*: Symbol's value as variable is void: x"}
+        eval-fn (fn [_code _timeout] (swap! calls inc) failure)]
+    (is (= failure (loader/eval-with-bridge eval-fn "x" 1000)))
+    (is (= 1 @calls))))
+
 (deftest eval-with-bridge-evaluates-after-readiness
   (let [calls (atom [])
         eval-fn (fn [code timeout]
                   (swap! calls conj [code timeout])
-                  {:success true :result code})]
+                  (if (str/includes? code loader/bridge-absent-marker)
+                    {:success false :error (str "*ERROR*: " loader/bridge-absent-marker)}
+                    {:success true :result code}))]
     (with-redefs [loader/ensure-loaded! (constantly true)]
       (is (= {:success true :result "(+ 1 2)"}
              (loader/eval-with-bridge eval-fn "(+ 1 2)" 9000))))
-    (is (= [["(+ 1 2)" 9000]] @calls))))
+    (is (= [[(loader/checked-elisp "(+ 1 2)") 9000] ["(+ 1 2)" 9000]] @calls))))
 
 (deftest eval-with-bridge-remains-retryable
   (let [ready? (atom false)
-        calls (atom [])
-        eval-fn (fn [code timeout]
-                  (swap! calls conj [code timeout])
-                  {:success true :result "ok"})]
+        eval-fn (fn [_code _timeout]
+                  (if @ready?
+                    {:success true :result "ok"}
+                    {:success false :error loader/bridge-absent-marker}))]
     (with-redefs [loader/ensure-loaded! (fn [_] @ready?)]
       (is (= (loader/bridge-unavailable)
              (loader/eval-with-bridge eval-fn "first" 1000)))
       (reset! ready? true)
       (is (= {:success true :result "ok"}
-             (loader/eval-with-bridge eval-fn "second" 2000))))
-    (is (= [["second" 2000]] @calls))))
+             (loader/eval-with-bridge eval-fn "second" 2000))))))
 
 (deftrifecta bridge-unavailable-carries-a-fix-hint
   hive-emacs.bridge-loader/bridge-unavailable

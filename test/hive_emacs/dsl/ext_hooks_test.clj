@@ -18,10 +18,14 @@
                   ec/eval-elisp-with-timeout
                   (fn [code timeout]
                     (swap! calls conj [code timeout])
-                    {:success true :result code})]
+                    (if @ready?
+                      {:success true :result "2"}
+                      {:success false :error bridge/bridge-absent-marker}))]
       (is (:bridge-unavailable
            (hooks/eval-elisp-with-timeout "first" 1000)))
       (reset! ready? true)
-      (is (= {:success true :result "second"}
+      (is (= {:success true :result "2"}
              (hooks/eval-elisp-with-timeout "second" 2000))))
-    (is (= [["second" 2000]] @calls))))
+    (is (= [[(bridge/checked-elisp "first") 1000]
+            [(bridge/checked-elisp "second") 2000]]
+           @calls))))
