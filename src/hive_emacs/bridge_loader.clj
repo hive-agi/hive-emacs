@@ -1,7 +1,8 @@
 (ns hive-emacs.bridge-loader
-  "Dependency-free loader for the Emacs-side hive-mcp bridge."
+  "Loader for the Emacs-side hive-mcp bridge."
   (:require [clojure.java.io :as io]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [malli.core :as m]))
 
 (def ^:private addons-marker "hive-mcp-addons.el")
 
@@ -68,18 +69,22 @@
                     (map #(format "(add-to-list 'load-path %s)" (pr-str %))
                          dirs))))
 
-(defn bridge-ready-elisp
-  "Build Elisp that fails unless the loaded bridge exposes its required API."
-  []
-  (str "(progn "
-       "(unless (and "
+(def ^:private ready-condition
+  "Elisp condition: the loaded bridge exposes its required API."
+  (str "(and "
        "(featurep 'hive-mcp) "
        "(featurep 'hive-mcp-cider) "
        "(fboundp 'hive-mcp-mode) "
        "(fboundp 'hive-mcp-cider-spawn-session) "
        "(fboundp 'hive-mcp-cider-eval-in-session) "
        "(fboundp 'hive-mcp-cider-list-sessions) "
-       "(bound-and-true-p hive-mcp-mode)) "
+       "(bound-and-true-p hive-mcp-mode))"))
+
+(defn bridge-ready-elisp
+  "Build Elisp that fails unless the loaded bridge exposes its required API."
+  []
+  (str "(progn "
+       "(unless " ready-condition " "
        "(error \"hive-emacs bridge entrypoints unavailable\")) "
        "t)"))
 
@@ -159,10 +164,36 @@
    :hint bridge-unavailable-hint
    :bridge-unavailable true})
 
+(def bridge-absent-marker
+  "Text of the error `checked-elisp` signals when the bridge is not loaded."
+  "hive-emacs bridge absent, code not evaluated")
+
+(defn checked-elisp
+  "Elisp that evaluates CODE when the bridge is ready, else signals
+   `bridge-absent-marker` without evaluating it. CODE ends on its own line, so
+   a trailing `;` comment cannot swallow the closing paren. Pure."
+  [code]
+  (str "(progn (unless " ready-condition
+       " (error " (pr-str bridge-absent-marker) ")) "
+       code "\n)"))
+
+(m/=> checked-elisp [:=> [:cat :string] :string])
+
+(defn- bridge-absent?
+  "True when RESPONSE is the refusal `checked-elisp` signals. Pure."
+  [{:keys [success error]}]
+  (and (not success) (str/includes? (str error) bridge-absent-marker)))
+
+(m/=> bridge-absent? [:=> [:cat [:maybe :map]] :boolean])
+
 (defn eval-with-bridge
-  "Ensure bridge entrypoints are loaded, then evaluate CODE with TIMEOUT-MS.
-   Returns the evaluator result map."
+  "Evaluate CODE with TIMEOUT-MS in one evaluation that first checks the bridge
+   entrypoints. When they are missing CODE has not run: the bridge is loaded
+   and CODE evaluated after it. Returns the evaluator result map, or
+   `bridge-unavailable` when the bridge cannot load."
   [eval-fn code timeout-ms]
-  (if (ensure-loaded! eval-fn)
-    (eval-fn code timeout-ms)
-    (bridge-unavailable)))
+  (let [response (eval-fn (checked-elisp code) timeout-ms)]
+    (cond
+      (not (bridge-absent? response)) response
+      (ensure-loaded! eval-fn)        (eval-fn code timeout-ms)
+      :else                           (bridge-unavailable))))
